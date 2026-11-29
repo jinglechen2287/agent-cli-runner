@@ -2400,6 +2400,7 @@ var MIN_AGY_VERSION = [1, 5, 0];
 var AUTH_LINK_PREFIX = "Open the following link to authenticate the ACP server: ";
 var NO_BROWSER_PREFIX = "No browser is available here";
 var BROWSER_MARKER = "__AGENT_CLI_RUNNER_AGY_AUTH_URL__";
+var SIGN_IN_MESSAGE = "agy needs you to sign in: run `agy` or `agy acp --login`";
 var CLIENT_INFO2 = { name: "agent-cli-runner", title: "Agent CLI Runner", version };
 var BROWSER_HELPER_SOURCE = `process.stderr.on("error",()=>process.exit(0)).write("${BROWSER_MARKER}"+JSON.stringify(process.argv[1])+"\\n",()=>process.exit(0))`;
 function quoteBrowserArgument(value) {
@@ -2419,6 +2420,7 @@ function agyAcpLaunch(options) {
   if (options.skipPermissions) args.push("--dangerously-skip-permissions");
   const env = childEnv("agy", options.env ?? process.env);
   env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+  env.SSH_CONNECTION ||= "127.0.0.1 0 127.0.0.1 22";
   if (options.geminiDir) env.GEMINI_HOME = options.geminiDir;
   const browser = agyBrowserCommand();
   if (browser) env.BROWSER = browser;
@@ -2445,7 +2447,8 @@ function agyRequestError(error, fallback) {
   if (error instanceof AgyAuthError || error instanceof AgyTurnError) return error;
   if (isAgyAuthError(error)) {
     const data = error.data;
-    return new AgyAuthError(error.message || "agy needs you to sign in", {
+    const noBrowser = error.message.startsWith(NO_BROWSER_PREFIX);
+    return new AgyAuthError(noBrowser ? SIGN_IN_MESSAGE : error.message || "agy needs you to sign in", {
       code: error.code,
       ...data !== void 0 ? { data } : {}
     });
@@ -2489,7 +2492,7 @@ async function startAgyAcp(options) {
   });
   const onLine = (line2) => {
     const url = agyAuthLink(line2);
-    if (url) rejectSignIn?.(new AgyAuthError("agy needs you to sign in: run `agy` or `agy acp --login`", { url }));
+    if (url) rejectSignIn?.(new AgyAuthError(SIGN_IN_MESSAGE, { url }));
   };
   const disposeStdout = client.onStdoutNonJson(onLine);
   let stderrLine = "";

@@ -118,6 +118,20 @@ describe("opening an agy session", () => {
     await expect(open(agy)).rejects.toMatchObject({ name: "AgyAuthError", code: -32000 });
   });
 
+  it("maps agy's no-browser answer to authenticate to AgyAuthError, and keeps other internal errors as they are", async () => {
+    const failWith = (error: { code: number; message: string }) => setup({
+      onRequest(message, fake) {
+        if (message.method !== "authenticate") return false;
+        fake.fail(message.id, error);
+        return true;
+      },
+    });
+    const noBrowser = failWith({ code: -32603, message: "No browser is available here (SSH session). Run `agy` to sign in." });
+    await expect(open(noBrowser)).rejects.toMatchObject({ name: "AgyAuthError", kind: "auth_required", code: -32603 });
+    const other = failWith({ code: -32603, message: "Internal error" });
+    await expect(open(other)).rejects.toMatchObject({ name: "AgyTurnError", code: -32603 });
+  });
+
   it("refuses an agy older than 1.5.0", async () => {
     const agy = setup({ version: "1.4.9" });
     await expect(open(agy)).rejects.toMatchObject({ name: "AgyTurnError", kind: "unsupported", code: "unsupported_version" });

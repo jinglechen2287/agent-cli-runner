@@ -48,9 +48,10 @@ const MIN_AGY_VERSION: readonly [number, number, number] = [1, 5, 0];
 const AUTH_LINK_PREFIX = "Open the following link to authenticate the ACP server: ";
 const NO_BROWSER_PREFIX = "No browser is available here";
 const BROWSER_MARKER = "__AGENT_CLI_RUNNER_AGY_AUTH_URL__";
+const SIGN_IN_MESSAGE = "agy needs you to sign in: run `agy` or `agy acp --login`";
 const CLIENT_INFO = { name: "agent-cli-runner", title: "Agent CLI Runner", version };
 
-// agy hands its sign-in link to $BROWSER. This helper prints the link to
+// agy before 1.5.20 hands its sign-in link to $BROWSER. This helper prints the link to
 // stderr with a marker instead of opening a browser on the host. Python-style
 // BROWSER parsing splits on the path separator, so the command has none.
 const BROWSER_HELPER_SOURCE =
@@ -83,6 +84,8 @@ export function agyAcpLaunch(options: Pick<StartAgyAcpOptions, "env" | "geminiDi
   if (options.skipPermissions) args.push("--dangerously-skip-permissions");
   const env = childEnv("agy", options.env ?? process.env);
   env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+  // From 1.5.20 a signed-out agy opens its sign-in page on this machine with `open`, not through BROWSER, and prints no link, so the handshake would wait out its timeout while a browser pops up on the host. When it believes it is in an SSH session it opens nothing and answers authenticate at once with "No browser is available here", which isAgyAuthError reads as a sign-in. The variable reaches the shells agy runs for its tools too, so it is set in the form ssh gives it, and a caller's real one is kept.
+  env.SSH_CONNECTION ||= "127.0.0.1 0 127.0.0.1 22";
   if (options.geminiDir) env.GEMINI_HOME = options.geminiDir;
   const browser = agyBrowserCommand();
   if (browser) env.BROWSER = browser;
@@ -115,7 +118,9 @@ export function agyRequestError(error: unknown, fallback: string): Error {
   if (error instanceof AgyAuthError || error instanceof AgyTurnError) return error;
   if (isAgyAuthError(error)) {
     const data = (error as Error & { data?: unknown }).data;
-    return new AgyAuthError(error.message || "agy needs you to sign in", {
+    // agy's "No browser is available here" speaks of the SSH session agyAcpLaunch made up, so a local user gets the runner's own words instead.
+    const noBrowser = error.message.startsWith(NO_BROWSER_PREFIX);
+    return new AgyAuthError(noBrowser ? SIGN_IN_MESSAGE : error.message || "agy needs you to sign in", {
       code: error.code,
       ...(data !== undefined ? { data } : {}),
     });
@@ -156,7 +161,7 @@ export async function startAgyAcp(options: StartAgyAcpOptions): Promise<StartedA
     jsonrpcField: true,
   });
 
-  // A signed-out agy prints its sign-in link instead of answering; the
+  // A signed-out agy before 1.5.20 prints its sign-in link instead of answering; the
   // handshake then fails with that link rather than waiting out a timeout.
   let rejectSignIn: ((error: Error) => void) | undefined;
   const signInNeeded = new Promise<never>((_resolve, reject) => {
@@ -165,7 +170,7 @@ export async function startAgyAcp(options: StartAgyAcpOptions): Promise<StartedA
   signInNeeded.catch(() => {});
   const onLine = (line: string): void => {
     const url = agyAuthLink(line);
-    if (url) rejectSignIn?.(new AgyAuthError("agy needs you to sign in: run `agy` or `agy acp --login`", { url }));
+    if (url) rejectSignIn?.(new AgyAuthError(SIGN_IN_MESSAGE, { url }));
   };
   const disposeStdout = client.onStdoutNonJson(onLine);
   let stderrLine = "";

@@ -55,8 +55,42 @@ describe("runAgy", () => {
       PATH: "/usr/bin",
       AGY_CLI_DISABLE_AUTO_UPDATE: "1",
       GEMINI_HOME: "/profiles/one",
+      // agy 1.5.20 opens its sign-in page itself rather than through BROWSER, unless it thinks it is in an SSH session.
+      SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 22",
     });
     expect(String(launched?.env.BROWSER)).toContain("-e");
+  });
+
+  it("keeps the SSH session a caller is really in", async () => {
+    const agy = fakeAgy({ onPrompt: answer("ok") });
+    let env: NodeJS.ProcessEnv | undefined;
+    await runAgy({
+      prompt: "x",
+      cwd: "/tmp/project",
+      env: { PATH: "/usr/bin", SSH_CONNECTION: "10.0.0.5 51234 10.0.0.9 22" },
+      stepReader: null,
+      spawnFn: ((_command: string, _args: readonly string[], options: SpawnOptions) => {
+        env = options.env;
+        return agy.child as never;
+      }) as never,
+    });
+    expect(env?.SSH_CONNECTION).toBe("10.0.0.5 51234 10.0.0.9 22");
+  });
+
+  it("fills in an empty SSH_CONNECTION, which agy wouldn't read as a session", async () => {
+    const agy = fakeAgy({ onPrompt: answer("ok") });
+    let env: NodeJS.ProcessEnv | undefined;
+    await runAgy({
+      prompt: "x",
+      cwd: "/tmp/project",
+      env: { PATH: "/usr/bin", SSH_CONNECTION: "" },
+      stepReader: null,
+      spawnFn: ((_command: string, _args: readonly string[], options: SpawnOptions) => {
+        env = options.env;
+        return agy.child as never;
+      }) as never,
+    });
+    expect(env?.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 22");
   });
 
   it("asks agy itself to skip approvals, which its subagents never send over ACP", async () => {
