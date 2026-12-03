@@ -14,9 +14,9 @@ function answerMcpElicitation(callback, request, signals) {
     if (signal.aborted) return Promise.resolve({ action: "cancel" });
     signal.addEventListener("abort", fire, { once: true });
   }
-  return new Promise((resolve) => {
-    controller.signal.addEventListener("abort", () => resolve({ action: "cancel" }), { once: true });
-    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve, () => resolve({ action: "cancel" }));
+  return new Promise((resolve4) => {
+    controller.signal.addEventListener("abort", () => resolve4({ action: "cancel" }), { once: true });
+    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve4, () => resolve4({ action: "cancel" }));
   }).finally(() => {
     for (const signal of signals) signal.removeEventListener("abort", fire);
   });
@@ -39,8 +39,8 @@ function createDeferred() {
   let settled = false;
   let resolvePromise;
   let rejectPromise;
-  const promise = new Promise((resolve, reject) => {
-    resolvePromise = resolve;
+  const promise = new Promise((resolve4, reject) => {
+    resolvePromise = resolve4;
     rejectPromise = reject;
   });
   return {
@@ -269,7 +269,7 @@ function claudeContextWindow(id) {
 }
 function contextWindowForModel(model) {
   if (!model) return void 0;
-  const id = model.trim().toLowerCase();
+  const id = model.trim().toLowerCase().replace(/^[a-z0-9._-]+\//, "");
   if (!id) return void 0;
   if (Object.hasOwn(KNOWN_CONTEXT_WINDOWS, id)) {
     return KNOWN_CONTEXT_WINDOWS[id];
@@ -281,9 +281,9 @@ function contextWindowForModel(model) {
 }
 
 // src/claude-messages.ts
-function summarizeClaudeTool(name, input2) {
-  if (!input2) return void 0;
-  const str = (key) => normalizeSummary(input2[key]);
+function summarizeClaudeTool(name, input3) {
+  if (!input3) return void 0;
+  const str = (key) => normalizeSummary(input3[key]);
   switch (name) {
     case "Read":
     case "Edit":
@@ -322,9 +322,9 @@ function summarizeClaudeTool(name, input2) {
       return void 0;
   }
 }
-function claudeTodoPlanItems(name, input2) {
-  if (name !== "TodoWrite" || !input2) return void 0;
-  return toPlanItems(input2.todos, (todo) => planItem(
+function claudeTodoPlanItems(name, input3) {
+  if (name !== "TodoWrite" || !input3) return void 0;
+  return toPlanItems(input3.todos, (todo) => planItem(
     normalizeSummary(todo.content) ?? normalizeSummary(todo.activeForm),
     todo.status
   ));
@@ -348,12 +348,12 @@ function optionalTokenCount(value) {
   return count > 0 ? count : void 0;
 }
 function toClaudeUsage(usage, model, contextWindow) {
-  const input2 = toTokenCount(usage.input_tokens);
+  const input3 = toTokenCount(usage.input_tokens);
   const cacheRead = toTokenCount(usage.cache_read_input_tokens);
   const cacheCreation = toTokenCount(usage.cache_creation_input_tokens);
   return tokenUsage({
-    contextTokens: input2 + cacheRead + cacheCreation,
-    inputTokens: input2,
+    contextTokens: input3 + cacheRead + cacheCreation,
+    inputTokens: input3,
     cachedInputTokens: cacheRead,
     outputTokens: toTokenCount(usage.output_tokens)
   }, model, contextWindow);
@@ -834,6 +834,16 @@ var AgyAuthError = class extends ProviderTurnError {
     if (options.data !== void 0) this.data = options.data;
   }
 };
+var OpencodeTurnError = class extends ProviderTurnError {
+  name = "OpencodeTurnError";
+  stopReason;
+  text;
+  constructor(message, options = {}) {
+    super("opencode", message, options);
+    if (options.stopReason !== void 0) this.stopReason = options.stopReason;
+    if (options.text !== void 0) this.text = options.text;
+  }
+};
 var UnsupportedServerRequestError = class extends Error {
   constructor(method) {
     super(`Unsupported server request: ${method}`);
@@ -863,6 +873,12 @@ var CLAUDE_STRIPPED_ENV_VARS = [
 ];
 var CODEX_STRIPPED_ENV_VARS = ["CODEX_THREAD_ID"];
 var AGY_STRIPPED_ENV_VARS = ["ANTIGRAVITY_CONVERSATION_ID"];
+var OPENCODE_STRIPPED_ENV_VARS = [
+  "OPENCODE",
+  "OPENCODE_CLIENT",
+  "OPENCODE_SESSION_ID",
+  "OPENCODE_TERMINAL"
+];
 function strippedEnvVars(cli) {
   switch (cli) {
     case "claude":
@@ -871,6 +887,8 @@ function strippedEnvVars(cli) {
       return CODEX_STRIPPED_ENV_VARS;
     case "agy":
       return AGY_STRIPPED_ENV_VARS;
+    case "opencode":
+      return OPENCODE_STRIPPED_ENV_VARS;
   }
 }
 function filterEnv(base, stripped) {
@@ -904,7 +922,7 @@ function spawnCli(options) {
   }
 }
 function execCli(executable, args, options) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve4, reject) => {
     const launch = launchCommand(executable, args, options.env, { cwd: options.cwd });
     const exited = createDeferred();
     let timedOut = false;
@@ -934,11 +952,11 @@ function execCli(executable, args, options) {
           return;
         }
         if (!error) {
-          resolve({ stdout, stderr, exitCode: 0 });
+          resolve4({ stdout, stderr, exitCode: 0 });
           return;
         }
         if (typeof error.code === "number" && !error.killed) {
-          resolve({ stdout, stderr, exitCode: error.code });
+          resolve4({ stdout, stderr, exitCode: error.code });
           return;
         }
         reject(Object.assign(error, { stdout, stderr }));
@@ -1013,12 +1031,12 @@ function terminateTree(kill, exited, { graceMs = SIGTERM_GRACE_MS, unref = false
     } catch {
     }
   };
-  const gaveUp = new Promise((resolve) => {
+  const gaveUp = new Promise((resolve4) => {
     send("SIGTERM");
     killTimer = setTimeout(() => {
       if (exited.settled) return;
       send("SIGKILL");
-      giveUpTimer = setTimeout(resolve, graceMs);
+      giveUpTimer = setTimeout(resolve4, graceMs);
       if (unref) giveUpTimer.unref?.();
     }, graceMs);
     if (unref) killTimer.unref?.();
@@ -1333,8 +1351,8 @@ function createInputQueue() {
             continue;
           }
           if (ended) return;
-          await new Promise((resolve) => {
-            wake = resolve;
+          await new Promise((resolve4) => {
+            wake = resolve4;
           });
           wake = void 0;
         }
@@ -1361,7 +1379,7 @@ async function createClaudeSession(opts) {
   let active;
   let stderrTail = "";
   const closeHandlers = /* @__PURE__ */ new Set();
-  const input2 = createInputQueue();
+  const input3 = createInputQueue();
   const spawnClaudeCodeProcess = (spawnOptions) => {
     const spawned = spawnCli({
       cli: "claude",
@@ -1400,7 +1418,7 @@ async function createClaudeSession(opts) {
     ...claudeSessionQueryOptions(opts, sessionId, executablePath, spawnClaudeCodeProcess),
     ...opts.isolated ? {} : { onElicitation }
   };
-  const runtime = queryFn({ prompt: input2.iterable, options });
+  const runtime = queryFn({ prompt: input3.iterable, options });
   const mcpStatus = createClaudeMcpStatus(runtime, () => active);
   const killTree = () => {
     const current = child;
@@ -1420,7 +1438,7 @@ async function createClaudeSession(opts) {
     if (turn) turn.reject(turn.interruption ? interruptionError(turn) : reason);
     for (const handler of closeHandlers) safeCallback(() => handler(reason));
     closeHandlers.clear();
-    input2.end();
+    input3.end();
     try {
       runtime.close();
     } catch {
@@ -1529,7 +1547,7 @@ async function createClaudeSession(opts) {
     if (active) return Promise.reject(new Error("Claude session already has an active turn"));
     const { prompt, signal, timeoutMs, ...callbacks } = turnOptions;
     if (signal?.aborted) return Promise.reject(runAborted("claude"));
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve4, reject) => {
       let timeoutTimer;
       let graceTimer;
       const cleanup = () => {
@@ -1558,7 +1576,7 @@ async function createClaudeSession(opts) {
         mcpPollDeadline: Date.now() + MCP_STATUS_POLL_LIMIT_MS,
         resolve: (result) => {
           cleanup();
-          resolve(result);
+          resolve4(result);
         },
         reject: (error) => {
           cleanup();
@@ -1589,7 +1607,7 @@ async function createClaudeSession(opts) {
         timeoutTimer = setTimeout(() => interrupt("timeout"), timeoutMs);
       }
       active = turn;
-      input2.push(userMessage(prompt, promptUuid));
+      input3.push(userMessage(prompt, promptUuid));
       mcpStatus.turnStarted();
     });
   };
@@ -1621,7 +1639,7 @@ async function createClaudeSession(opts) {
       }
       const uuid = randomUUID();
       turn.translator.expectUserMessage(uuid);
-      input2.push(userMessage(prompt, uuid, "next"));
+      input3.push(userMessage(prompt, uuid, "next"));
       return Promise.resolve();
     },
     onClose(handler) {
@@ -1848,13 +1866,13 @@ function startJsonRpcProcess(options) {
     request(method, params = {}, requestTimeoutMs) {
       if (closed) return Promise.reject(new Error(`${label} is closed`));
       const id = nextId++;
-      return new Promise((resolve, reject) => {
+      return new Promise((resolve4, reject) => {
         const limit = requestTimeoutMs === void 0 ? timeoutMs : requestTimeoutMs;
         const timer = limit === null ? void 0 : setTimeout(() => {
           pending.delete(id);
           reject(new TimeoutError(`${label} request timed out: ${method}`));
         }, limit);
-        pending.set(id, { resolve, reject, timer });
+        pending.set(id, { resolve: resolve4, reject, timer });
         send({ id, method, params });
       });
     },
@@ -2017,19 +2035,19 @@ function toolInput(item) {
   const actionType = webActionType(item);
   const url = webUrl(item);
   if ((actionType === "open_page" || actionType === "other") && url) {
-    const input2 = { ...item, url };
-    delete input2.query;
-    return input2;
+    const input3 = { ...item, url };
+    delete input3.query;
+    return input3;
   }
   const pattern = text(action?.pattern) ?? text(item.pattern);
   if (actionType === "find_in_page" && (url || pattern)) {
-    const input2 = {
+    const input3 = {
       ...item,
       ...url ? { url } : {},
       ...pattern ? { prompt: `Find ${pattern} in page` } : {}
     };
-    delete input2.query;
-    return input2;
+    delete input3.query;
+    return input3;
   }
   const query = webSearchQuery(item);
   return query ? { ...item, query } : item;
@@ -2108,15 +2126,15 @@ function rawWebOutputUrl(item) {
 }
 function singleRawWebCall(item) {
   if (itemType(item) !== "custom_tool_call" || text(item.name) !== "exec") return void 0;
-  const input2 = text(item.input);
+  const input3 = text(item.input);
   const callId = text(item.call_id) ?? text(item.callId);
-  if (!input2 || !callId) return void 0;
-  if (!/^\s*(?:(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*)?await\s+tools\.web__run\s*\(/u.test(input2)) {
+  if (!input3 || !callId) return void 0;
+  if (!/^\s*(?:(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*)?await\s+tools\.web__run\s*\(/u.test(input3)) {
     return void 0;
   }
-  const matches = input2.match(/tools\.web__run\s*\(/gu);
+  const matches = input3.match(/tools\.web__run\s*\(/gu);
   if (matches?.length !== 1) return void 0;
-  const inputUrl = firstHttpUrl(input2);
+  const inputUrl = firstHttpUrl(input3);
   return { callId, ...inputUrl ? { inputUrl } : {} };
 }
 function withWebUrl(item, url) {
@@ -2164,14 +2182,14 @@ function toUsage(params, threadId, turnId, model, fallbackWindow) {
   const last = record(reported?.last);
   if (!last) return void 0;
   if (toTokenCount(last.totalTokens) <= 0) return void 0;
-  const input2 = toTokenCount(last.inputTokens);
+  const input3 = toTokenCount(last.inputTokens);
   return codexTokenUsage({
     // Input side only (cached included), per the TokenUsage contract — not
     // last.totalTokens, which also counts output. Matches the Claude and
     // isolated-exec paths. A compaction sends no request: Codex reports its
     // estimate of the compacted history as a total with no input behind it.
-    contextTokens: input2 > 0 ? input2 : toTokenCount(last.totalTokens),
-    input: input2,
+    contextTokens: input3 > 0 ? input3 : toTokenCount(last.totalTokens),
+    input: input3,
     cached: toTokenCount(last.cachedInputTokens),
     output: toTokenCount(last.outputTokens)
   }, model, toContextWindow(reported?.modelContextWindow) ?? fallbackWindow);
@@ -2388,9 +2406,212 @@ async function forkCodexThread(options) {
 }
 
 // src/agy-session.ts
-import { lstat as lstat2, mkdtemp, readdir as readdir2, readFile as readFile2, rm, stat as stat2 } from "node:fs/promises";
+import { lstat as lstat2, mkdtemp, readdir as readdir2, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { extname as extname2, join as join2 } from "node:path";
+import { join as join2 } from "node:path";
+
+// src/acp-config.ts
+import { readFile, stat } from "node:fs/promises";
+import { extname as extname2 } from "node:path";
+function parseConfigOptions(value) {
+  if (!Array.isArray(value)) return void 0;
+  return value.filter(isRecord).flatMap((option) => {
+    if (typeof option.id !== "string") return [];
+    const choices = Array.isArray(option.options) ? option.options.filter(isRecord).flatMap((entry) => Array.isArray(entry.options) ? entry.options.filter(isRecord) : [entry]) : [];
+    const values = choices.flatMap((choice) => typeof choice.value === "string" ? [{ value: choice.value, ...typeof choice.name === "string" ? { name: choice.name } : {} }] : []);
+    return [{
+      id: option.id,
+      ...typeof option.category === "string" ? { category: option.category } : {},
+      ...typeof option.currentValue === "string" ? { currentValue: option.currentValue } : {},
+      values
+    }];
+  });
+}
+function findOption(options, category) {
+  return options.find((option) => option.category === category) ?? options.find((option) => option.id === category);
+}
+function acpMcpServers(servers) {
+  const pairs = (record2) => Object.entries(record2 ?? {}).map(([name, value]) => ({ name, value }));
+  return servers.map((server) => {
+    if ("url" in server) {
+      return { type: server.type, name: server.name, url: server.url, headers: pairs(server.headers) };
+    }
+    return { name: server.name, command: server.command, args: server.args ?? [], env: pairs(server.env) };
+  });
+}
+var MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+var IMAGE_TYPES = {
+  ".bmp": "image/bmp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp"
+};
+async function imageBlock(path, fail) {
+  const mimeType = IMAGE_TYPES[extname2(path).toLowerCase()];
+  if (!mimeType) throw fail(`Images must be bmp, jpeg, png or webp, not ${path}`, "unsupported_image");
+  const info = await stat(path);
+  if (!info.isFile()) throw fail(`Image ${path} is not a file`, "unsupported_image");
+  if (info.size > MAX_IMAGE_BYTES) throw fail(`Image ${path} is larger than 10 MiB`, "image_too_large");
+  return { type: "image", mimeType, data: (await readFile(path)).toString("base64") };
+}
+async function discoverAcpModels(client, sessionId, configOptions, options) {
+  const modelOption = findOption(parseConfigOptions(configOptions) ?? [], "model");
+  if (!modelOption) throw options.fail("The agent offered no model option");
+  const current = modelOption.currentValue;
+  const models = [];
+  for (const choice of modelOption.values) {
+    const base = { id: choice.value, label: choice.name ?? choice.value, isCurrent: choice.value === current };
+    let response;
+    try {
+      response = await client.request("session/set_config_option", {
+        sessionId,
+        configId: modelOption.id,
+        value: choice.value
+      });
+    } catch (error) {
+      const refused = error instanceof Error && typeof error.code === "number";
+      if (!options.skipFailedModels || !refused) throw error;
+      models.push({ ...base, efforts: [] });
+      continue;
+    }
+    const thought = findOption(parseConfigOptions(isRecord(response) ? response.configOptions : void 0) ?? [], "thought_level");
+    models.push({
+      id: base.id,
+      label: base.label,
+      efforts: thought?.values.map((level) => level.value) ?? [],
+      ...thought?.currentValue ? { defaultEffort: thought.currentValue } : {},
+      isCurrent: base.isCurrent
+    });
+  }
+  return models;
+}
+
+// src/acp-items.ts
+function text2(value) {
+  return typeof value === "string" ? value : void 0;
+}
+function mergeAcpToolCall(previous, update) {
+  const toolCallId = text2(update.toolCallId) ?? previous?.toolCallId;
+  if (!toolCallId) return void 0;
+  const next = { ...previous, toolCallId };
+  const name = text2(update.name);
+  if (name) next.name = name;
+  const kind = text2(update.kind);
+  if (kind) next.kind = kind;
+  const title = text2(update.title);
+  if (title) next.title = title;
+  const status2 = text2(update.status);
+  if (status2) next.status = status2;
+  if (isRecord(update.rawInput)) next.rawInput = update.rawInput;
+  if (isRecord(update.args)) next.args = update.args;
+  if (update.rawOutput !== void 0 && update.rawOutput !== null) next.rawOutput = update.rawOutput;
+  if (update.content !== void 0 && update.content !== null) next.content = update.content;
+  if (Array.isArray(update.locations)) next.locations = update.locations.filter(isRecord);
+  if (isRecord(update._meta)) next.meta = update._meta;
+  return next;
+}
+function isTerminalToolStatus(status2) {
+  return status2 === "completed" || status2 === "failed";
+}
+function acpToolResult(call, exitCode3, { preferContent = false } = {}) {
+  if (!isTerminalToolStatus(call.status)) return void 0;
+  const isError = call.status === "failed" || exitCode3 !== void 0 && exitCode3 !== 0;
+  return {
+    callId: call.toolCallId,
+    content: preferContent ? call.content ?? call.rawOutput : call.rawOutput ?? call.content,
+    ...isError ? { isError: true } : {},
+    ...call.rawOutput !== void 0 ? { structured: call.rawOutput } : {}
+  };
+}
+function acpPlanToolUse(sessionId, update) {
+  const planItems2 = toPlanItems(update.entries, (entry) => planItem(entry.content, entry.status));
+  if (!planItems2) return void 0;
+  return {
+    callId: `${sessionId}:plan`,
+    name: "TodoWrite",
+    summary: planCompletionSummary(planItems2),
+    planItems: planItems2,
+    input: { entries: update.entries }
+  };
+}
+function acpUsage(update, model) {
+  const size = typeof update.size === "number" && update.size > 0 ? Math.round(update.size) : void 0;
+  return tokenUsage(
+    { contextTokens: toTokenCount(update.used), inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
+    model,
+    size
+  );
+}
+function acpFinalUsage(last, usage, model, { addThoughtTokens = false } = {}) {
+  if (!isRecord(usage)) return last;
+  const thought = addThoughtTokens ? toTokenCount(usage.thoughtTokens) : 0;
+  return tokenUsage(
+    {
+      contextTokens: last?.contextTokens ?? 0,
+      inputTokens: toTokenCount(usage.inputTokens),
+      cachedInputTokens: toTokenCount(usage.cachedReadTokens),
+      outputTokens: toTokenCount(usage.outputTokens) + thought
+    },
+    last?.model ?? model,
+    last?.contextWindow
+  );
+}
+function pickPermissionOption(options, kind) {
+  const find = (wanted) => options.find((option) => option.kind === wanted)?.optionId;
+  const fallback = kind === "allow_always" ? "allow_once" : kind === "reject_always" ? "reject_once" : void 0;
+  return find(kind) ?? (fallback ? find(fallback) : void 0);
+}
+function permissionOptions(value) {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((option) => {
+    if (!isRecord(option) || typeof option.optionId !== "string") return [];
+    return [{
+      optionId: option.optionId,
+      ...typeof option.name === "string" ? { name: option.name } : {},
+      ...typeof option.kind === "string" ? { kind: option.kind } : {}
+    }];
+  });
+}
+
+// src/acp-permission.ts
+var ACP_CANCELLED = { outcome: { outcome: "cancelled" } };
+function acpSelected(optionId) {
+  return { outcome: { outcome: "selected", optionId } };
+}
+function acpRejected(kind, choices) {
+  if (kind === "question") return ACP_CANCELLED;
+  const id = pickPermissionOption(choices, "reject_once");
+  return id ? acpSelected(id) : ACP_CANCELLED;
+}
+async function askAcpPermission(input3) {
+  const { kind, choices, callback } = input3;
+  if (input3.ended.aborted) return ACP_CANCELLED;
+  if (!callback) return acpRejected(kind, choices);
+  const answered = new AbortController();
+  const fire = () => answered.abort();
+  input3.ended.addEventListener("abort", fire, { once: true });
+  try {
+    const answer = await new Promise((resolve4) => {
+      answered.signal.addEventListener("abort", () => resolve4(void 0), { once: true });
+      if (input3.ended.aborted) {
+        resolve4(void 0);
+        return;
+      }
+      Promise.resolve().then(() => callback({
+        kind,
+        toolCall: input3.toolCall,
+        options: choices.map((choice) => ({ id: choice.optionId, name: choice.name ?? choice.optionId, kind: choice.kind ?? "" }))
+      }, { signal: answered.signal })).then((value) => resolve4(value), () => resolve4(void 0));
+    });
+    if (answered.signal.aborted) return ACP_CANCELLED;
+    if (answer === void 0) return acpRejected(kind, choices);
+    if (answer === "cancel") return ACP_CANCELLED;
+    return choices.some((choice) => choice.optionId === answer) ? acpSelected(answer) : ACP_CANCELLED;
+  } finally {
+    input3.ended.removeEventListener("abort", fire);
+  }
+}
 
 // src/agy-client.ts
 import { spawn as nodeSpawn4 } from "node:child_process";
@@ -2524,8 +2745,8 @@ async function startAgyAcp(options) {
         code: "unsupported_protocol"
       });
     }
-    const agentInfo = isRecord(result.agentInfo) ? result.agentInfo : {};
-    const agentVersion = typeof agentInfo.version === "string" ? agentInfo.version : void 0;
+    const agentInfo2 = isRecord(result.agentInfo) ? result.agentInfo : {};
+    const agentVersion = typeof agentInfo2.version === "string" ? agentInfo2.version : void 0;
     const parsed = parseVersion(agentVersion);
     if (parsed && olderThan(parsed, MIN_AGY_VERSION)) {
       throw new AgyTurnError(`agy ${agentVersion} is too old: this library needs agy 1.5.0 or newer`, {
@@ -2559,7 +2780,7 @@ async function startAgyAcp(options) {
 }
 
 // src/agy-children.ts
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile as readFile2, stat as stat2 } from "node:fs/promises";
 
 // src/agy-paths.ts
 import { lstat } from "node:fs/promises";
@@ -2609,7 +2830,7 @@ async function readJsonFiles(dir, limit = MAX_FILES) {
     const path = await literalPath(dir, [name]);
     if (!path) continue;
     try {
-      const info = await stat(path);
+      const info = await stat2(path);
       if (info.isFile()) files.push({ path, modified: info.mtimeMs, size: info.size });
     } catch {
     }
@@ -2619,7 +2840,7 @@ async function readJsonFiles(dir, limit = MAX_FILES) {
   for (const { path, size } of files.slice(0, limit)) {
     if (size > MAX_FILE_BYTES) continue;
     try {
-      const value = JSON.parse(await readFile(path, "utf8"));
+      const value = JSON.parse(await readFile2(path, "utf8"));
       if (isRecord(value)) records.push(value);
     } catch {
     }
@@ -2693,29 +2914,7 @@ async function readAgyChildren(root, rootSessionId, launches) {
 }
 
 // src/agy-items.ts
-function text2(value) {
-  return typeof value === "string" ? value : void 0;
-}
-function mergeAgyToolCall(previous, update) {
-  const toolCallId = text2(update.toolCallId) ?? previous?.toolCallId;
-  if (!toolCallId) return void 0;
-  const next = { ...previous, toolCallId };
-  const name = text2(update.name);
-  if (name) next.name = name;
-  const kind = text2(update.kind);
-  if (kind) next.kind = kind;
-  const title = text2(update.title);
-  if (title) next.title = title;
-  const status2 = text2(update.status);
-  if (status2) next.status = status2;
-  if (isRecord(update.rawInput)) next.rawInput = update.rawInput;
-  if (isRecord(update.args)) next.args = update.args;
-  if (update.rawOutput !== void 0 && update.rawOutput !== null) next.rawOutput = update.rawOutput;
-  if (update.content !== void 0 && update.content !== null) next.content = update.content;
-  if (Array.isArray(update.locations)) next.locations = update.locations.filter(isRecord);
-  if (isRecord(update._meta)) next.meta = update._meta;
-  return next;
-}
+var mergeAgyToolCall = mergeAcpToolCall;
 function input(call) {
   return call.rawInput ?? call.args;
 }
@@ -2804,67 +3003,13 @@ function exitCode(output) {
   }
   return void 0;
 }
-function isTerminalToolStatus(status2) {
-  return status2 === "completed" || status2 === "failed";
-}
 function agyToolResult(call) {
-  if (!isTerminalToolStatus(call.status)) return void 0;
-  const code = exitCode(call.rawOutput);
-  const isError = call.status === "failed" || code !== void 0 && code !== 0;
-  return {
-    callId: call.toolCallId,
-    content: call.rawOutput ?? call.content,
-    ...isError ? { isError: true } : {},
-    ...call.rawOutput !== void 0 ? { structured: call.rawOutput } : {}
-  };
+  return acpToolResult(call, exitCode(call.rawOutput));
 }
-function agyPlanToolUse(sessionId, update) {
-  const planItems2 = toPlanItems(update.entries, (entry) => planItem(entry.content, entry.status));
-  if (!planItems2) return void 0;
-  return {
-    callId: `${sessionId}:plan`,
-    name: "TodoWrite",
-    summary: planCompletionSummary(planItems2),
-    planItems: planItems2,
-    input: { entries: update.entries }
-  };
-}
-function agyUsage(update, model) {
-  const size = typeof update.size === "number" && update.size > 0 ? Math.round(update.size) : void 0;
-  return tokenUsage(
-    { contextTokens: toTokenCount(update.used), inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
-    model,
-    size
-  );
-}
+var agyPlanToolUse = acpPlanToolUse;
+var agyUsage = acpUsage;
 function agyFinalUsage(last, response, model) {
-  if (!isRecord(response)) return last;
-  return tokenUsage(
-    {
-      contextTokens: last?.contextTokens ?? 0,
-      inputTokens: toTokenCount(response.inputTokens),
-      cachedInputTokens: toTokenCount(response.cachedReadTokens),
-      outputTokens: toTokenCount(response.outputTokens)
-    },
-    last?.model ?? model,
-    last?.contextWindow
-  );
-}
-function pickPermissionOption(options, kind) {
-  const find = (wanted) => options.find((option) => option.kind === wanted)?.optionId;
-  const fallback = kind === "allow_always" ? "allow_once" : kind === "reject_always" ? "reject_once" : void 0;
-  return find(kind) ?? (fallback ? find(fallback) : void 0);
-}
-function permissionOptions(value) {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((option) => {
-    if (!isRecord(option) || typeof option.optionId !== "string") return [];
-    return [{
-      optionId: option.optionId,
-      ...typeof option.name === "string" ? { name: option.name } : {},
-      ...typeof option.kind === "string" ? { kind: option.kind } : {}
-    }];
-  });
+  return acpFinalUsage(last, response, model);
 }
 
 // src/agy-outcome.ts
@@ -3073,7 +3218,6 @@ async function loadNodeSqliteStepReader(options = {}) {
 var AGY_INTERRUPT_GRACE_MS = 15e3;
 var OPEN_TIMEOUT_MS = 6e4;
 var CLOSE_TIMEOUT_MS = 2e3;
-var MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 var ISOLATED_MAX_OUTPUT_CHARS = 128e3;
 var REPLY_QUIET_MS = 3e3;
 var OPEN_REPLY_QUIET_MS = 12e4;
@@ -3082,38 +3226,6 @@ var PROMPT_AGENT_CHECK_MS = 5e3;
 var LOST_AGENT_MS = 12e4;
 var OUTCOME_POLL_DELAYS_MS = [25, 50, 100, 200, 400];
 var STEP_INDEX_RETRY_DELAYS_MS = [50, 100];
-var IMAGE_TYPES = {
-  ".bmp": "image/bmp",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".png": "image/png",
-  ".webp": "image/webp"
-};
-function parseConfigOptions(value) {
-  if (!Array.isArray(value)) return void 0;
-  return value.filter(isRecord).flatMap((option) => {
-    if (typeof option.id !== "string") return [];
-    const values = Array.isArray(option.options) ? option.options.filter(isRecord).flatMap((choice) => typeof choice.value === "string" ? [{ value: choice.value, ...typeof choice.name === "string" ? { name: choice.name } : {} }] : []) : [];
-    return [{
-      id: option.id,
-      ...typeof option.category === "string" ? { category: option.category } : {},
-      ...typeof option.currentValue === "string" ? { currentValue: option.currentValue } : {},
-      values
-    }];
-  });
-}
-function findOption(options, category) {
-  return options.find((option) => option.category === category) ?? options.find((option) => option.id === category);
-}
-function acpMcpServers(servers) {
-  const pairs = (record2) => Object.entries(record2 ?? {}).map(([name, value]) => ({ name, value }));
-  return servers.map((server) => {
-    if ("url" in server) {
-      return { type: server.type, name: server.name, url: server.url, headers: pairs(server.headers) };
-    }
-    return { name: server.name, command: server.command, args: server.args ?? [], env: pairs(server.env) };
-  });
-}
 async function removeAgySessionFiles(root, sessionId, removed = /* @__PURE__ */ new Set()) {
   if (!isAgyId(sessionId) || removed.has(sessionId)) return;
   removed.add(sessionId);
@@ -3148,22 +3260,8 @@ async function workspaceUntouched(cwd) {
     return false;
   }
 }
-async function imageBlock(path) {
-  const mimeType = IMAGE_TYPES[extname2(path).toLowerCase()];
-  if (!mimeType) {
-    throw new AgyTurnError(`agy takes bmp, jpeg, png or webp images, not ${path}`, {
-      kind: "invalid_request",
-      code: "unsupported_image"
-    });
-  }
-  const info = await stat2(path);
-  if (!info.isFile()) {
-    throw new AgyTurnError(`Image ${path} is not a file`, { kind: "invalid_request", code: "unsupported_image" });
-  }
-  if (info.size > MAX_IMAGE_BYTES) {
-    throw new AgyTurnError(`Image ${path} is larger than 10 MiB`, { kind: "invalid_request", code: "image_too_large" });
-  }
-  return { type: "image", mimeType, data: (await readFile2(path)).toString("base64") };
+function agyImageBlock(path) {
+  return imageBlock(path, (message, code) => new AgyTurnError(message, { kind: "invalid_request", code }));
 }
 async function createAgySession(options) {
   if (options.commandHoldMs !== void 0 && !(Number.isFinite(options.commandHoldMs) && options.commandHoldMs > 0)) {
@@ -3558,14 +3656,14 @@ async function openSession(context) {
   const dbPath = () => isAgyId(sessionId) ? join2(root, "conversations", `${sessionId}.db`) : void 0;
   const sleepAbortable = (ms, signal) => {
     if (signal.aborted) return Promise.resolve(false);
-    return new Promise((resolve) => {
+    return new Promise((resolve4) => {
       const onAbort = () => {
         clearTimeout(timer);
-        resolve(false);
+        resolve4(false);
       };
       const timer = setTimeout(() => {
         signal.removeEventListener("abort", onAbort);
-        resolve(!signal.aborted);
+        resolve4(!signal.aborted);
       }, ms);
       timer.unref?.();
       signal.addEventListener("abort", onAbort, { once: true });
@@ -3971,57 +4069,31 @@ ${prompt}` : prompt
     if (sessionId && params.sessionId !== sessionId) return;
     if (isRecord(params.update)) handleUpdate(params.update);
   });
-  const cancelled = { outcome: { outcome: "cancelled" } };
-  const selected = (optionId) => ({ outcome: { outcome: "selected", optionId } });
   client.onServerRequest(async (request) => {
     if (request.method !== "session/request_permission") {
       throw new UnsupportedServerRequestError(request.method);
     }
     const params = isRecord(request.params) ? request.params : {};
-    if (params.sessionId !== sessionId || isolated) return cancelled;
+    if (params.sessionId !== sessionId || isolated) return ACP_CANCELLED;
     const choices = permissionOptions(params.options);
     const update = isRecord(params.toolCall) ? params.toolCall : {};
     const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : "";
     const merged = mergeAgyToolCall(toolCalls.get(toolCallId), update);
     if (merged) toolCalls.set(toolCallId, merged);
     const kind = toolCallId.startsWith("interaction_") ? "question" : "approval";
-    const reject = () => {
-      if (kind === "question") return cancelled;
-      const id = pickPermissionOption(choices, "reject_once");
-      return id ? selected(id) : cancelled;
-    };
     if (kind === "approval" && options.dangerouslySkipPermissions) {
       const id = choices.find((choice) => choice.kind === "allow_once")?.optionId;
-      return id ? selected(id) : cancelled;
+      return id ? acpSelected(id) : ACP_CANCELLED;
     }
     const target = run ?? startContinuation("permission");
-    if (!target) return cancelled;
+    if (!target) return ACP_CANCELLED;
     const callback = target.callbacks.onPermissionRequest;
-    if (!callback || !merged) return reject();
+    if (!callback || !merged) return acpRejected(kind, choices);
     pendingPermissions += 1;
-    const answered = new AbortController();
-    const fire = () => answered.abort();
-    target.ended.signal.addEventListener("abort", fire, { once: true });
     try {
-      const answer = await new Promise((resolve) => {
-        answered.signal.addEventListener("abort", () => resolve(void 0), { once: true });
-        if (target.ended.signal.aborted) {
-          resolve(void 0);
-          return;
-        }
-        Promise.resolve().then(() => callback({
-          kind,
-          toolCall: agyToolUse(merged),
-          options: choices.map((choice) => ({ id: choice.optionId, name: choice.name ?? choice.optionId, kind: choice.kind ?? "" }))
-        }, { signal: answered.signal })).then((value) => resolve(value), () => resolve(void 0));
-      });
-      if (answered.signal.aborted) return cancelled;
-      if (answer === void 0) return reject();
-      if (answer === "cancel") return cancelled;
-      return choices.some((choice) => choice.optionId === answer) ? selected(answer) : cancelled;
+      return await askAcpPermission({ kind, toolCall: agyToolUse(merged), choices, callback, ended: target.ended.signal });
     } finally {
       pendingPermissions -= 1;
-      target.ended.signal.removeEventListener("abort", fire);
       if (run === target) armInactivity();
     }
   });
@@ -4207,7 +4279,7 @@ ${prompt}` : prompt
         if (!isRecord(prompt) || prompt.image !== true) {
           throw new AgyTurnError("This agy takes no images", { kind: "unsupported", code: "images_unsupported" });
         }
-        for (const path of turnOptions.imagePaths) blocks.push(await imageBlock(path));
+        for (const path of turnOptions.imagePaths) blocks.push(await agyImageBlock(path));
       }
       if (kind === "compact" && lastUsage) target.usedBefore = lastUsage.contextTokens;
       await recordStepIndex(target);
@@ -4337,6 +4409,1439 @@ async function runAgy(opts) {
   } finally {
     await session.close();
   }
+}
+
+// src/opencode-session.ts
+import { mkdtemp as mkdtemp2, rm as rm2 } from "node:fs/promises";
+import { tmpdir as tmpdir2 } from "node:os";
+import { join as join3, resolve } from "node:path";
+
+// src/opencode-config.ts
+import { readFileSync } from "node:fs";
+var rule = (action, effect, resource = "*") => ({ action, resource, effect });
+var policy = (resource, effect, action = "tool.use") => ({ action, resource, effect });
+var READS = [
+  rule("read", "allow"),
+  rule("glob", "allow"),
+  rule("grep", "allow"),
+  rule("skill", "allow"),
+  rule("question", "allow"),
+  rule("read", "ask", "*.env"),
+  rule("read", "ask", "*.env.*"),
+  rule("read", "allow", "*.env.example")
+];
+var READ_ONLY_ACTIONS = ["read", "glob", "grep", "webfetch", "websearch", "skill", "question", "subagent", "external_directory"];
+function readOnlyPolicies(subagents) {
+  return [
+    policy("*", "deny"),
+    ...READ_ONLY_ACTIONS.filter((action) => subagents || action !== "subagent").map((action) => policy(`${action}:*`, "allow"))
+  ];
+}
+function preset(input3) {
+  const plain = { config: {}, disableProjectConfig: false, answerOnce: false };
+  if (input3.role === "isolated") {
+    return {
+      config: { policies: [policy("*", "deny"), policy("*", "deny", "mcp.use"), policy("*", "deny", "plugin.use")] },
+      disableProjectConfig: true,
+      answerOnce: false
+    };
+  }
+  if (input3.role === "side-fork") {
+    return { config: { policies: readOnlyPolicies(false) }, disableProjectConfig: true, mode: "plan", answerOnce: false };
+  }
+  if (input3.permissionMode === void 0) return plain;
+  switch (input3.permissionMode) {
+    case "manual":
+      return { ...plain, config: { permissions: [rule("*", "ask"), ...READS, rule("external_directory", "ask")] } };
+    case "acceptEdits":
+      return {
+        ...plain,
+        config: { permissions: [rule("*", "ask"), ...READS, rule("edit", "allow"), rule("external_directory", "ask")] }
+      };
+    case "bypassPermissions":
+      return { config: { permissions: [rule("*", "allow")] }, disableProjectConfig: false, answerOnce: true };
+    case "plan":
+      return { config: { policies: readOnlyPolicies(true) }, disableProjectConfig: true, mode: "plan", answerOnce: false };
+  }
+}
+var APPENDED_ARRAYS = /* @__PURE__ */ new Set(["permissions", "policies"]);
+function mergeOpencodeConfig(base, extra) {
+  const merged = { ...base };
+  for (const [key, value] of Object.entries(extra)) {
+    const current = merged[key];
+    if (APPENDED_ARRAYS.has(key) && Array.isArray(current) && Array.isArray(value)) {
+      merged[key] = [...current, ...value];
+    } else if (isRecord(current) && isRecord(value)) {
+      merged[key] = mergeOpencodeConfig(current, value);
+    } else {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+function opencodeLaunch(input3) {
+  const chosen = preset(input3);
+  const host = input3.role === "isolated" ? void 0 : input3.config;
+  const config = !host ? chosen.config : input3.role === "side-fork" ? mergeOpencodeConfig(host, chosen.config) : mergeOpencodeConfig(chosen.config, host);
+  return { ...chosen, config };
+}
+function parseJsonc(text3) {
+  let out = "";
+  for (let i = 0; i < text3.length; i++) {
+    const char = text3[i];
+    if (char === '"') {
+      const start = i;
+      for (i++; i < text3.length && text3[i] !== '"'; i++) if (text3[i] === "\\") i++;
+      out += text3.slice(start, i + 1);
+    } else if (char === "/" && text3[i + 1] === "/") {
+      while (i < text3.length && text3[i] !== "\n") i++;
+      out += "\n";
+    } else if (char === "/" && text3[i + 1] === "*") {
+      const end = text3.indexOf("*/", i + 2);
+      i = end < 0 ? text3.length : end + 1;
+      out += " ";
+    } else if (char === ",") {
+      const rest = /^[\s]*(\/\/[^\n]*\n|\/\*[\s\S]*?\*\/|[\s])*[}\]]/.exec(text3.slice(i + 1));
+      if (!rest) out += char;
+    } else {
+      out += char;
+    }
+  }
+  return JSON.parse(out);
+}
+var configError = (message) => new OpencodeTurnError(message, { kind: "invalid_request", code: "invalid_config" });
+function configObject(text3, source) {
+  let parsed;
+  try {
+    parsed = parseJsonc(text3);
+  } catch (error) {
+    throw configError(`OpenCode config from ${source} is not valid JSONC: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isRecord(parsed)) throw configError(`OpenCode config from ${source} is not a JSON object.`);
+  return parsed;
+}
+function opencodeChildEnv(base, launch) {
+  const env = childEnv("opencode", base);
+  let host = {};
+  if (launch.disableProjectConfig && env.OPENCODE_CONFIG) {
+    const file = env.OPENCODE_CONFIG;
+    let text3;
+    try {
+      text3 = readFileSync(file, "utf8");
+    } catch (error) {
+      throw configError(`Cannot read the OpenCode config in OPENCODE_CONFIG (${file}): ${error instanceof Error ? error.message : String(error)}`);
+    }
+    host = configObject(text3, `OPENCODE_CONFIG (${file})`);
+    delete env.OPENCODE_CONFIG;
+  }
+  if (env.OPENCODE_CONFIG_CONTENT) {
+    host = mergeOpencodeConfig(host, configObject(env.OPENCODE_CONFIG_CONTENT, "OPENCODE_CONFIG_CONTENT"));
+  }
+  if (Object.keys(launch.config).length > 0) {
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(mergeOpencodeConfig(host, launch.config));
+  } else if (Object.keys(host).length > 0) {
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(host);
+  }
+  if (launch.disableProjectConfig) {
+    env.OPENCODE_DISABLE_PROJECT_CONFIG = "1";
+    env.OPENCODE_CONFIG_PROJECT_DISABLE = "1";
+  }
+  return env;
+}
+
+// src/opencode-client.ts
+import { spawn as nodeSpawn5 } from "node:child_process";
+var INITIALIZE_TIMEOUT_MS2 = 6e4;
+var SUPPORTED_MAJOR = 2;
+var CLIENT_INFO3 = { name: "agent-cli-runner", title: "Agent CLI Runner", version };
+var CHILD_SESSION_UPDATES = "opencode/child-session-updates";
+function hasCapability(capabilities, group, name) {
+  const section = capabilities[group];
+  return isRecord(section) && (section[name] === true || isRecord(section[name]));
+}
+function opencodeRequestError(error, fallback, now = Date.now()) {
+  if (error instanceof OpencodeTurnError || error instanceof AbortError) return error;
+  if (!(error instanceof Error)) return new OpencodeTurnError(fallback, { cause: error });
+  const { code, data } = error;
+  const details = isRecord(data) ? data : {};
+  const status2 = typeof details.status === "number" ? details.status : void 0;
+  const message = error.message || fallback;
+  const text3 = message.toLowerCase();
+  const codeOption = typeof code === "number" || typeof code === "string" ? { code } : {};
+  const retryAfterMs = typeof details.retryAfterMs === "number" && details.retryAfterMs > 0 ? details.retryAfterMs : void 0;
+  if (status2 === 429 || /\b429\b|rate.?limit|quota|usage limit|too many requests|insufficient (credits|balance)/.test(text3)) {
+    return new OpencodeTurnError(message, {
+      kind: "usage_limit",
+      retryable: true,
+      ...codeOption,
+      ...retryAfterMs !== void 0 ? { resetAt: new Date(now + retryAfterMs).toISOString() } : {},
+      cause: error
+    });
+  }
+  if (status2 === 401 || status2 === 403 || /\b401\b|\b403\b|unauthori[sz]ed|auth(entication)? required|api key|opencode auth login|not logged in/.test(text3)) {
+    return new OpencodeTurnError(message, { kind: "auth_required", ...codeOption, cause: error });
+  }
+  if (code === -32601) return new OpencodeTurnError(message, { kind: "unsupported", code, cause: error });
+  if (code === -32602) return new OpencodeTurnError(message, { kind: "invalid_request", code, cause: error });
+  if (codeOption.code === void 0) return error;
+  return new OpencodeTurnError(message, { ...codeOption, cause: error });
+}
+function majorVersion(value) {
+  const match = value ? /(\d+)\.\d+\.\d+/.exec(value) : null;
+  return match ? Number(match[1]) : void 0;
+}
+async function startOpencodeAcp(options) {
+  const { client, whenExited } = startJsonRpcProcess({
+    cli: "opencode",
+    label: "opencode acp",
+    spawnFn: options.spawnFn ?? nodeSpawn5,
+    command: options.executablePath || "opencode",
+    args: ["acp"],
+    cwd: options.cwd,
+    env: options.env,
+    jsonrpcField: true
+  });
+  const abort = () => client.close();
+  options.signal?.addEventListener("abort", abort, { once: true });
+  try {
+    if (options.signal?.aborted) throw new AbortError();
+    const initialized = await raceTimeout(
+      [client.request("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+          session: { compaction: {} },
+          _meta: { [CHILD_SESSION_UPDATES]: true }
+        },
+        clientInfo: CLIENT_INFO3
+      }, null)],
+      INITIALIZE_TIMEOUT_MS2,
+      () => new OpencodeTurnError("opencode acp initialize timed out", { code: "timeout" })
+    );
+    const result = isRecord(initialized) ? initialized : {};
+    const agentInfo2 = isRecord(result.agentInfo) ? result.agentInfo : {};
+    const agentVersion = typeof agentInfo2.version === "string" ? agentInfo2.version : void 0;
+    if (majorVersion(agentVersion) !== SUPPORTED_MAJOR) {
+      throw new OpencodeTurnError(
+        `OpenCode ${agentVersion ?? "of an unknown version"} is not supported: this library needs OpenCode 2.x (npm install -g @opencode/cli)`,
+        { kind: "unsupported", code: "unsupported_version" }
+      );
+    }
+    const meta = isRecord(result._meta) ? result._meta : {};
+    const steering = isRecord(meta.steering) && meta.steering.supported === true;
+    return {
+      client,
+      whenExited,
+      agent: {
+        ...agentVersion ? { version: agentVersion } : {},
+        capabilities: isRecord(result.agentCapabilities) ? result.agentCapabilities : {},
+        steering
+      }
+    };
+  } catch (error) {
+    client.close();
+    if (options.signal?.aborted) throw new AbortError();
+    throw opencodeRequestError(error, "opencode acp failed to start");
+  } finally {
+    options.signal?.removeEventListener("abort", abort);
+  }
+}
+
+// src/opencode-items.ts
+var TOOL_NAMES2 = {
+  shell: "Bash",
+  bash: "Bash",
+  read: "Read",
+  write: "Write",
+  edit: "Edit",
+  apply_patch: "Edit",
+  patch: "Edit",
+  glob: "Glob",
+  grep: "Grep",
+  list: "LS",
+  webfetch: "WebFetch",
+  websearch: "WebSearch",
+  todowrite: "TodoWrite",
+  subagent: "Agent",
+  task: "Agent"
+};
+var FILE_TOOLS2 = /* @__PURE__ */ new Set(["Read", "Write", "Edit"]);
+function input2(call) {
+  return call.rawInput ?? call.args;
+}
+function field2(call, names) {
+  const values = input2(call);
+  if (!values) return void 0;
+  for (const name of names) {
+    if (values[name] !== void 0) return values[name];
+  }
+  return void 0;
+}
+function opencodeToolName(call) {
+  const name = call.name ?? call.title ?? "";
+  if (Object.hasOwn(TOOL_NAMES2, name)) return TOOL_NAMES2[name];
+  return name || "Tool";
+}
+function summarize2(call, name) {
+  switch (name) {
+    case "Bash":
+      return normalizeSummary(field2(call, ["command"]));
+    case "Glob":
+    case "Grep":
+      return normalizeSummary(field2(call, ["pattern"]));
+    case "WebFetch":
+      return normalizeSummary(field2(call, ["url"]));
+    case "WebSearch":
+      return normalizeSummary(field2(call, ["query"]));
+    case "Agent":
+      return normalizeSummary(field2(call, ["description"]));
+    default:
+      break;
+  }
+  if (FILE_TOOLS2.has(name) || name === "LS") {
+    return normalizeSummary(field2(call, ["path", "filePath"])) ?? normalizeSummary(call.locations?.[0]?.path);
+  }
+  return void 0;
+}
+function opencodeToolUse(call) {
+  const name = opencodeToolName(call);
+  const summary = summarize2(call, name);
+  const values = input2(call);
+  return {
+    callId: call.toolCallId,
+    name,
+    ...summary ? { summary } : {},
+    ...values ? { input: values } : {}
+  };
+}
+function exitCode2(output) {
+  if (!isRecord(output)) return void 0;
+  const metadata = isRecord(output.metadata) ? output.metadata : {};
+  for (const value of [metadata.exit, metadata.exitCode, output.exitCode, output.exit_code]) {
+    if (typeof value === "number") return value;
+  }
+  return void 0;
+}
+function opencodeToolResult(call) {
+  return acpToolResult(call, exitCode2(call.rawOutput), { preferContent: true });
+}
+function opencodeBackgroundShell(call) {
+  const output = isRecord(call.rawOutput) ? call.rawOutput : {};
+  const metadata = isRecord(output.metadata) ? output.metadata : {};
+  return metadata.status === "running" && typeof metadata.shellID === "string" ? metadata.shellID : void 0;
+}
+function opencodeAgentStatus(status2) {
+  switch (status2) {
+    case "created":
+      return "pending";
+    case "running":
+      return "running";
+    case "completed":
+      return "completed";
+    case "failed":
+    case "error":
+      return "failed";
+    case "cancelled":
+    case "interrupted":
+      return "interrupted";
+    default:
+      return void 0;
+  }
+}
+var SESSION_ID = /\bsessionID: (ses_[A-Za-z0-9]+)/;
+function opencodeChildSessionId(call) {
+  const texts = [];
+  const collect = (value) => {
+    if (typeof value === "string") texts.push(value);
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (isRecord(value)) Object.values(value).forEach(collect);
+  };
+  collect(call.content);
+  collect(call.rawOutput);
+  for (const text3 of texts) {
+    const match = SESSION_ID.exec(text3);
+    if (match) return match[1];
+  }
+  return void 0;
+}
+
+// src/opencode-session.ts
+var OPENCODE_INTERRUPT_GRACE_MS = 15e3;
+var OPENCODE_REPLY_QUIET_MS = 3e3;
+var OPENCODE_SUBAGENT_HOLD_MS = 10 * 6e4;
+var FIRST_REPLY_MS = 6e4;
+var COMMANDS_WAIT_MS = 5e3;
+var MAX_TIMER_MS = 2147483647;
+var OPEN_TIMEOUT_MS2 = 6e4;
+var CLOSE_TIMEOUT_MS2 = 2e3;
+var DELETE_TIMEOUT_MS = 1e4;
+var SETTINGS_RESTORE_MS = 1e4;
+var CHILD_UPDATE = "opencode/session/child_update";
+var CHILD_SESSION_META = "opencode/child-session";
+var openSessions = /* @__PURE__ */ new Map();
+var reservedSessions = /* @__PURE__ */ new Set();
+function opencodeSessionBusy(sessionId) {
+  if (reservedSessions.has(sessionId)) return true;
+  return [...openSessions.get(sessionId) ?? []].some((handle) => handle.busy());
+}
+var sessionBusy = (sessionId) => new OpencodeTurnError(`OpenCode session ${sessionId} is busy`, {
+  kind: "invalid_request",
+  code: "session_busy"
+});
+function reserveOpencodeSession(sessionId) {
+  if (opencodeSessionBusy(sessionId)) throw sessionBusy(sessionId);
+  reservedSessions.add(sessionId);
+  return () => {
+    reservedSessions.delete(sessionId);
+  };
+}
+function answeredByAgent(error) {
+  return error instanceof Error && typeof error.code === "number";
+}
+async function deleteOpencodeSessions(input3) {
+  if (input3.ids.length === 0) return;
+  const note = (message) => safeCallback(() => input3.onDiagnostic?.(message));
+  const remove = async (client, ids2) => {
+    const unreached = [];
+    for (const sessionId of ids2) {
+      await client.request("session/delete", { sessionId }, DELETE_TIMEOUT_MS).catch((error) => {
+        if (answeredByAgent(error)) note(`OpenCode did not delete session ${sessionId}: ${errorMessage(error)}`);
+        else unreached.push(sessionId);
+      });
+    }
+    return unreached;
+  };
+  let ids = input3.ids;
+  if (input3.client) {
+    ids = await remove(input3.client, ids);
+    if (ids.length === 0) return;
+  }
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), DELETE_TIMEOUT_MS);
+  deadline.unref?.();
+  try {
+    const fresh = await input3.start(controller.signal);
+    try {
+      const left = await remove(fresh.client, ids);
+      if (left.length > 0) note(`Could not reach OpenCode to delete sessions ${left.join(", ")}`);
+    } finally {
+      fresh.client.close();
+    }
+  } catch (error) {
+    note(`Could not delete OpenCode sessions ${ids.join(", ")}: ${errorMessage(error)}`);
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+function positive(name, value) {
+  if (value !== void 0 && !(Number.isFinite(value) && value > 0 && value <= MAX_TIMER_MS)) {
+    throw new Error(`${name} must be a positive number of milliseconds, at most ${MAX_TIMER_MS}`);
+  }
+}
+function validate(options) {
+  positive("interruptGraceMs", options.interruptGraceMs);
+  positive("replyQuietMs", options.replyQuietMs);
+  positive("subagentHoldMs", options.subagentHoldMs);
+  if (options.forkSessionId && options.resumeSessionId) {
+    throw new Error("An OpenCode session cannot both resume and fork a session");
+  }
+  if (options.ephemeral && options.resumeSessionId) throw new Error("ephemeral OpenCode sessions cannot resume a session");
+  if (options.isolated) {
+    if (options.resumeSessionId || options.forkSessionId) throw new Error("isolated OpenCode runs cannot resume or fork a session");
+    if (options.permissionMode !== void 0) throw new Error("isolated OpenCode runs cannot set a permission mode");
+    if (options.mode !== void 0) throw new Error("isolated OpenCode runs cannot set a mode");
+    if (options.mcpServers?.length) throw new Error("isolated OpenCode runs cannot take MCP servers");
+    if (options.config !== void 0) throw new Error("isolated OpenCode runs cannot take config");
+  }
+  if (options.mcpServers?.some((server) => "url" in server && server.type === "sse")) {
+    throw new OpencodeTurnError("OpenCode takes stdio and http MCP servers, not sse", {
+      kind: "invalid_request",
+      code: "mcp_sse_unsupported"
+    });
+  }
+}
+async function createOpencodeSession(options) {
+  validate(options);
+  const role = options.isolated ? "isolated" : options.forkSessionId ? "side-fork" : "session";
+  const launch = opencodeLaunch({
+    role,
+    ...options.permissionMode ? { permissionMode: options.permissionMode } : {},
+    ...options.config ? { config: options.config } : {}
+  });
+  const env = opencodeChildEnv(options.env ?? process.env, launch);
+  const cwd = options.isolated ? await mkdtemp2(join3(tmpdir2(), "agent-cli-runner-opencode-")) : resolve(options.cwd);
+  const removeTempCwd = async () => {
+    if (options.isolated) await rm2(cwd, { recursive: true, force: true }).catch(() => {
+    });
+  };
+  const start = (signal) => startOpencodeAcp({
+    cwd,
+    env,
+    signal,
+    ...options.executablePath ? { executablePath: options.executablePath } : {},
+    ...options.spawnFn ? { spawnFn: options.spawnFn } : {}
+  });
+  let started;
+  try {
+    started = await startOpencodeAcp({
+      cwd,
+      env,
+      ...options.executablePath ? { executablePath: options.executablePath } : {},
+      ...options.spawnFn ? { spawnFn: options.spawnFn } : {},
+      ...options.signal ? { signal: options.signal } : {}
+    });
+  } catch (error) {
+    await removeTempCwd();
+    throw error;
+  }
+  const { client } = started;
+  const abort = () => client.close();
+  options.signal?.addEventListener("abort", abort, { once: true });
+  const owned = [];
+  const owns = role !== "session" || options.ephemeral === true;
+  try {
+    if (options.signal?.aborted) throw new AbortError();
+    return await openSession2({
+      options,
+      cwd,
+      started,
+      launchMode: launch.mode,
+      answerOnce: launch.answerOnce,
+      owns,
+      owned,
+      start,
+      removeTempCwd
+    });
+  } catch (error) {
+    const alive = !options.signal?.aborted;
+    await deleteOpencodeSessions({
+      ids: owned,
+      ...alive ? { client } : {},
+      start,
+      ...options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}
+    });
+    client.close();
+    await started.whenExited;
+    await removeTempCwd();
+    throw options.signal?.aborted ? new AbortError() : error;
+  } finally {
+    options.signal?.removeEventListener("abort", abort);
+  }
+}
+function agentInfo(agent, group, name) {
+  return hasCapability(agent.capabilities, group, name);
+}
+async function openSession2(context) {
+  const { options, cwd, started } = context;
+  const { client, whenExited, agent } = started;
+  const isolated = options.isolated === true;
+  const interruptGraceMs = options.interruptGraceMs ?? OPENCODE_INTERRUPT_GRACE_MS;
+  const replyQuietMs = options.replyQuietMs ?? OPENCODE_REPLY_QUIET_MS;
+  const subagentHoldMs = options.subagentHoldMs ?? OPENCODE_SUBAGENT_HOLD_MS;
+  const note = (message) => safeCallback(() => options.onDiagnostic?.(message));
+  const unsupported = (message, code) => new OpencodeTurnError(message, { kind: "unsupported", code });
+  if (context.owns && !agentInfo(agent, "sessionCapabilities", "delete")) {
+    throw unsupported("This OpenCode cannot delete sessions, so it cannot run an isolated, ephemeral or forked session", "delete_unsupported");
+  }
+  if (options.resumeSessionId && !agentInfo(agent, "sessionCapabilities", "resume")) {
+    throw unsupported("This OpenCode cannot resume sessions", "resume_unsupported");
+  }
+  if (options.forkSessionId && !agentInfo(agent, "sessionCapabilities", "fork")) {
+    throw unsupported("This OpenCode cannot fork sessions", "fork_unsupported");
+  }
+  let sessionId = options.resumeSessionId ?? "";
+  let ready = false;
+  let closed = false;
+  let clientDead = false;
+  let closePromise;
+  let configOptions = [];
+  const availableCommands = /* @__PURE__ */ new Set();
+  const toolCalls = /* @__PURE__ */ new Map();
+  const children = /* @__PURE__ */ new Map();
+  const unlinkedCalls = /* @__PURE__ */ new Map();
+  const namedChildren = /* @__PURE__ */ new Map();
+  let lastUsage;
+  let run;
+  let quietUntilPrompt = false;
+  let quietTimer;
+  const commandsHeard = createDeferred();
+  commandsHeard.promise.catch(() => {
+  });
+  let holdTimer;
+  const currentValue = (category) => findOption(configOptions, category)?.currentValue;
+  const currentModel = () => currentValue("model");
+  const applyConfig = (value) => {
+    const parsed = parseConfigOptions(value);
+    if (parsed) configOptions = parsed;
+  };
+  const activeChildren = () => [...children.values()].some((child) => child.info.status === "pending" || child.info.status === "running") || [...namedChildren.keys()].some((id) => !children.has(id));
+  const emitChild = (child) => {
+    const target = run;
+    if (!target) return;
+    const snapshot = { ...child.info };
+    safeCallback(() => target.callbacks.onBackgroundAgentUpdate?.(snapshot));
+  };
+  const interruptChildren = () => {
+    const now = Date.now();
+    for (const child of children.values()) {
+      if (child.info.status !== "pending" && child.info.status !== "running") continue;
+      child.info = { ...child.info, status: "interrupted", updatedAt: now, endedAt: now };
+      emitChild(child);
+    }
+  };
+  const linkCall = (owner, callId) => {
+    const queue = unlinkedCalls.get(owner) ?? [];
+    queue.push(callId);
+    unlinkedCalls.set(owner, queue);
+  };
+  const unlinkCall = (owner, callId) => {
+    const queue = unlinkedCalls.get(owner);
+    const index = queue?.indexOf(callId) ?? -1;
+    if (queue && index >= 0) queue.splice(index, 1);
+  };
+  const launchDetails = (callId) => {
+    const values = (callId ? toolCalls.get(callId)?.rawInput : void 0) ?? {};
+    return {
+      ...typeof values.description === "string" ? { description: values.description } : {},
+      ...typeof values.agent === "string" ? { agentType: values.agent } : {}
+    };
+  };
+  const nameChild = (target, owner, callId, childId) => {
+    const existing = children.get(childId);
+    if (!existing) {
+      namedChildren.set(childId, { callId, details: launchDetails(callId) });
+      return;
+    }
+    const guessed = existing.info.parentToolCallId;
+    unlinkCall(owner, callId);
+    if (guessed !== callId) {
+      existing.info = { ...existing.info, ...launchDetails(callId), parentToolCallId: callId };
+      if (guessed && ![...children.values()].some((child) => child.info.parentToolCallId === guessed)) {
+        unlinkedCalls.set(owner, [guessed, ...unlinkedCalls.get(owner) ?? []]);
+      }
+      emitChild(existing);
+    }
+    confirmChild(target, existing);
+  };
+  function confirmChild(target, child) {
+    if (child.confirmed) return;
+    child.confirmed = true;
+    const held = child.deferred.splice(0);
+    for (const update of held) handleTool(target, update, child);
+  }
+  const childFor = (params) => {
+    const id = typeof params.childSessionId === "string" ? params.childSessionId : void 0;
+    if (!id) return void 0;
+    const existing = children.get(id);
+    if (existing) return existing;
+    const parentSessionId = typeof params.parentSessionId === "string" ? params.parentSessionId : sessionId;
+    const named = namedChildren.get(id);
+    const waiting = unlinkedCalls.get(parentSessionId) ?? [];
+    const guessing = [...children.values()].some((other) => !other.confirmed && other.parentSessionId === parentSessionId);
+    const onlyCandidate = waiting.length === 1 && !guessing;
+    const callId = named?.callId ?? waiting.shift();
+    if (named) {
+      unlinkCall(parentSessionId, named.callId);
+      namedChildren.delete(id);
+    }
+    const details = named?.details ?? launchDetails(callId);
+    const now = Date.now();
+    const child = {
+      parentSessionId,
+      confirmed: named !== void 0 || onlyCandidate || callId === void 0,
+      deferred: [],
+      info: {
+        id,
+        provider: "opencode",
+        ...callId ? { parentToolCallId: callId } : {},
+        ...details,
+        ...typeof params.title === "string" ? { description: params.title } : {},
+        status: "pending",
+        startedAt: now,
+        updatedAt: now
+      }
+    };
+    children.set(id, child);
+    return child;
+  };
+  const flush = (target) => {
+    const message = target.buffer;
+    target.buffer = "";
+    delete target.bufferMessageId;
+    if (!message.trim()) return;
+    target.lastMessage = message;
+    safeCallback(() => target.callbacks.onAssistantText?.(message));
+  };
+  const result = (target) => {
+    const totals = target.usage ? void 0 : acpFinalUsage(void 0, target.response?.usage, currentModel(), { addThoughtTokens: true });
+    const usage = target.usage ?? (totals && { ...totals, contextTokens: totals.inputTokens + totals.cachedInputTokens });
+    return {
+      text: target.kind === "compact" ? "" : target.lastMessage,
+      exitCode: 0,
+      sessionId,
+      ...usage ? { usage } : {}
+    };
+  };
+  const clearTimers = () => {
+    if (quietTimer) clearTimeout(quietTimer);
+    if (holdTimer) clearTimeout(holdTimer);
+    quietTimer = void 0;
+    holdTimer = void 0;
+  };
+  const finish = (target, outcome) => {
+    if (target.done.settled) return;
+    if (run === target) {
+      for (const child of children.values()) confirmChild(target, child);
+      namedChildren.clear();
+      run = void 0;
+      clearTimers();
+    }
+    target.ended.abort();
+    restoreBaseline();
+    if (outcome.result) {
+      const usage = outcome.result.usage;
+      if (usage && usage !== target.usage) safeCallback(() => target.callbacks.onUsage?.(usage));
+      target.done.resolve(outcome.result);
+    } else {
+      target.done.reject(outcome.error ?? new OpencodeTurnError("OpenCode turn ended"));
+    }
+  };
+  async function closeWith(reason) {
+    if (run) finish(run, { error: reason });
+    await close();
+  }
+  const endHeld = (target) => {
+    if (target.done.settled) return;
+    flush(target);
+    interruptChildren();
+    finish(target, { result: result(target) });
+    void close();
+  };
+  const armQuiet = (target) => {
+    if (!target.holding || activeChildren()) return;
+    if (quietTimer) clearTimeout(quietTimer);
+    const wait = target.replyStarted ? replyQuietMs : FIRST_REPLY_MS;
+    quietTimer = setTimeout(() => {
+      quietTimer = void 0;
+      if (run !== target || target.done.settled) return;
+      if (target.openTools.size > 0 || activeChildren()) {
+        armQuiet(target);
+        return;
+      }
+      endHeld(target);
+    }, wait);
+    quietTimer.unref?.();
+  };
+  const hold = (target) => {
+    target.holding = true;
+    holdTimer = setTimeout(() => {
+      holdTimer = void 0;
+      if (run === target) endHeld(target);
+    }, subagentHoldMs);
+    holdTimer.unref?.();
+  };
+  const withText = (error, text3) => {
+    if (!(error instanceof OpencodeTurnError)) {
+      return new OpencodeTurnError(error.message, { cause: error, ...text3 ? { text: text3 } : {} });
+    }
+    if (!text3 || error.text !== void 0) return error;
+    return new OpencodeTurnError(error.message, {
+      kind: error.kind,
+      retryable: error.retryable,
+      ...error.code !== void 0 ? { code: error.code } : {},
+      ...error.resetAt !== void 0 ? { resetAt: error.resetAt } : {},
+      ...error.stopReason !== void 0 ? { stopReason: error.stopReason } : {},
+      text: text3,
+      cause: error.cause ?? error
+    });
+  };
+  const promptAnswered = (target, response, error) => {
+    target.prompting = false;
+    if (target.done.settled) return;
+    flush(target);
+    const textOption = target.lastMessage ? { text: target.lastMessage } : {};
+    if (target.cancelRequested) {
+      const stillRunning = activeChildren();
+      if (stillRunning) interruptChildren();
+      finish(target, { error: target.interruption ?? runAborted("opencode") });
+      if (stillRunning) void close();
+      return;
+    }
+    if (error !== void 0) {
+      const failure = opencodeRequestError(error, "OpenCode prompt failed");
+      finish(target, { error: withText(failure, target.lastMessage) });
+      return;
+    }
+    const record2 = isRecord(response) ? response : {};
+    target.response = record2;
+    const stopReason = typeof record2.stopReason === "string" ? record2.stopReason : "";
+    if (stopReason === "end_turn" && target.compactionFailed !== void 0 && target.kind === "compact") {
+      finish(target, {
+        error: new OpencodeTurnError(`OpenCode did not compact the session: ${target.compactionFailed || "no reason given"}`, {
+          code: "compaction_failed",
+          stopReason
+        })
+      });
+      return;
+    }
+    if (stopReason === "end_turn" || stopReason === "cancelled" && target.rejectedPermission) {
+      if (target.kind === "turn" && activeChildren()) {
+        hold(target);
+        return;
+      }
+      finish(target, { result: result(target) });
+      if (target.backgroundShell) void close();
+      return;
+    }
+    finish(target, {
+      error: new OpencodeTurnError(
+        stopReason === "cancelled" ? "OpenCode cancelled the turn" : `OpenCode stopped the turn: ${stopReason || "no stop reason"}`,
+        { stopReason, ...textOption }
+      )
+    });
+  };
+  const sendPrompt = (target, blocks) => {
+    target.prompting = true;
+    quietUntilPrompt = false;
+    client.request("session/prompt", { sessionId, prompt: blocks }, null).then(
+      (response) => promptAnswered(target, response),
+      (error) => promptAnswered(target, void 0, error)
+    );
+  };
+  const interrupt = (target, error) => {
+    if (target.done.settled) return;
+    target.interruption = error;
+    target.ended.abort();
+    if (!target.prompting) {
+      const holding = target.holding;
+      if (holding) interruptChildren();
+      finish(target, { error });
+      if (holding) void close();
+      return;
+    }
+    target.cancelRequested = true;
+    quietUntilPrompt = true;
+    client.notify("session/cancel", { sessionId });
+    const grace = setTimeout(() => {
+      if (!target.done.settled) void closeWith(error);
+    }, interruptGraceMs);
+    grace.unref?.();
+    target.done.promise.then(() => clearTimeout(grace), () => clearTimeout(grace));
+  };
+  const handleTool = (target, update, child) => {
+    const id = typeof update.toolCallId === "string" ? update.toolCallId : void 0;
+    if (!id) return;
+    if (child && !child.confirmed) {
+      child.deferred.push(update);
+      return;
+    }
+    const merged = mergeAcpToolCall(toolCalls.get(id), update);
+    if (!merged) return;
+    toolCalls.set(id, merged);
+    const owner = child ? child.info.id : sessionId;
+    const parentToolCallId = child?.info.parentToolCallId;
+    const isSubagent = opencodeToolName(merged) === "Agent";
+    if (!target.toolSeen.has(id)) {
+      target.toolSeen.add(id);
+      if (!child) flush(target);
+      if (isolated && !child) {
+        client.notify("session/cancel", { sessionId });
+        target.cancelRequested = true;
+        target.interruption = new OpencodeTurnError("The isolated OpenCode run tried to use a tool", { code: "tool_used" });
+        void closeWith(target.interruption);
+        return;
+      }
+      if (isSubagent && merged.status !== "failed") linkCall(owner, id);
+    }
+    const argumentsArrived = Object.keys(merged.rawInput ?? merged.args ?? {}).length > 0 || merged.status !== void 0 && merged.status !== "pending";
+    if (!target.toolUses.has(id) && argumentsArrived) {
+      target.toolUses.add(id);
+      const use = opencodeToolUse(merged);
+      safeCallback(() => target.callbacks.onToolUse?.(parentToolCallId ? { ...use, parentToolCallId } : use));
+    }
+    if (!isTerminalToolStatus(merged.status)) {
+      if (!child) target.openTools.add(id);
+      return;
+    }
+    if (!child) target.openTools.delete(id);
+    if (!child && opencodeBackgroundShell(merged)) target.backgroundShell = true;
+    if (isSubagent) {
+      const named = merged.status === "completed" ? opencodeChildSessionId(merged) : void 0;
+      if (merged.status === "failed") unlinkCall(owner, id);
+      if (named) nameChild(target, owner, id, named);
+    }
+    if (!target.toolResults.has(id)) {
+      const info = opencodeToolResult(merged);
+      if (info) {
+        target.toolResults.add(id);
+        safeCallback(() => target.callbacks.onToolResult?.(parentToolCallId ? { ...info, parentToolCallId } : info));
+      }
+    }
+    if (target.toolResults.has(id)) toolCalls.delete(id);
+  };
+  const OUTPUT = /* @__PURE__ */ new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]);
+  const strayOutput = () => {
+    if (quietUntilPrompt || closed) return;
+    void closeWith(new OpencodeTurnError("OpenCode sent output with no turn open", { code: "unexpected_output" }));
+  };
+  const handleUpdate = (update) => {
+    const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
+    const childMeta = isRecord(update._meta) && isRecord(update._meta[CHILD_SESSION_META]) ? update._meta[CHILD_SESSION_META] : void 0;
+    if (childMeta) {
+      handleChildUpdate({
+        childSessionId: childMeta.id,
+        parentSessionId: childMeta.parentID,
+        title: childMeta.title,
+        type: "update",
+        update
+      });
+      return;
+    }
+    switch (kind) {
+      case "config_option_update":
+        applyConfig(update.configOptions);
+        return;
+      case "available_commands_update":
+        if (Array.isArray(update.availableCommands)) {
+          availableCommands.clear();
+          for (const command of update.availableCommands) {
+            if (isRecord(command) && typeof command.name === "string") availableCommands.add(command.name);
+          }
+          commandsHeard.resolve();
+        }
+        return;
+      case "usage_update": {
+        lastUsage = acpUsage(update, currentModel());
+        const target2 = run;
+        if (!target2) return;
+        target2.usage = lastUsage;
+        const usage = lastUsage;
+        safeCallback(() => target2.callbacks.onUsage?.(usage));
+        return;
+      }
+      case "compaction_update": {
+        const target2 = run;
+        if (!target2) return;
+        const id = typeof update.compactionId === "string" ? update.compactionId : "";
+        const trigger = target2.kind === "compact" ? "manual" : "auto";
+        if (update.status === "in_progress") {
+          safeCallback(() => target2.callbacks.onCompactionStart?.({ trigger }));
+        } else if ((update.status === "completed" || update.status === "failed") && !target2.compactions.has(id)) {
+          target2.compactions.add(id);
+          if (update.status === "completed") {
+            safeCallback(() => target2.callbacks.onCompaction?.({ trigger }));
+          } else {
+            const reason = typeof update.error === "string" ? update.error : typeof update.message === "string" ? update.message : void 0;
+            if (target2.kind === "compact") target2.compactionFailed = reason ?? "";
+            safeCallback(() => target2.callbacks.onCompactionFailed?.({ trigger, ...reason ? { error: reason } : {} }));
+          }
+        }
+        return;
+      }
+      default:
+        break;
+    }
+    if (!OUTPUT.has(kind)) return;
+    const target = run;
+    if (!target) {
+      strayOutput();
+      return;
+    }
+    if (quietUntilPrompt) return;
+    if (target.holding) target.replyStarted = true;
+    switch (kind) {
+      case "agent_message_chunk": {
+        const content = isRecord(update.content) ? update.content : void 0;
+        const text3 = typeof content?.text === "string" ? content.text : "";
+        if (!text3) break;
+        const messageId = typeof update.messageId === "string" ? update.messageId : void 0;
+        if (messageId && target.bufferMessageId && messageId !== target.bufferMessageId) flush(target);
+        if (messageId) target.bufferMessageId = messageId;
+        target.buffer += text3;
+        safeCallback(() => target.callbacks.onAssistantTextDelta?.(text3));
+        break;
+      }
+      case "tool_call":
+      case "tool_call_update":
+        handleTool(target, update);
+        break;
+      case "plan": {
+        const plan = acpPlanToolUse(sessionId, update);
+        if (plan) safeCallback(() => target.callbacks.onToolUse?.(plan));
+        break;
+      }
+      default:
+        break;
+    }
+    if (run === target) armQuiet(target);
+  };
+  function handleChildUpdate(params) {
+    const target = run;
+    if (!target) return;
+    const child = childFor(params);
+    if (!child) return;
+    if (params.type === "status" && typeof params.status === "string") {
+      const status2 = opencodeAgentStatus(params.status);
+      if (!status2 || status2 === child.info.status) return;
+      const now = Date.now();
+      const ended = status2 === "completed" || status2 === "failed" || status2 === "interrupted";
+      child.info = { ...child.info, status: status2, updatedAt: now, ...ended ? { endedAt: now } : {} };
+      emitChild(child);
+      if (ended) {
+        target.replyStarted = false;
+        armQuiet(target);
+      }
+      return;
+    }
+    const update = isRecord(params.update) ? params.update : void 0;
+    const kind = typeof update?.sessionUpdate === "string" ? update.sessionUpdate : "";
+    if (update && (kind === "tool_call" || kind === "tool_call_update")) handleTool(target, update, child);
+  }
+  client.onNotification((method, params) => {
+    if (!isRecord(params)) return;
+    if (method === CHILD_UPDATE) {
+      if (params.rootSessionId === sessionId) handleChildUpdate(params);
+      return;
+    }
+    if (method !== "session/update") return;
+    if (sessionId && params.sessionId !== sessionId) return;
+    if (isRecord(params.update)) handleUpdate(params.update);
+  });
+  client.onServerRequest(async (request) => {
+    if (request.method !== "session/request_permission") {
+      throw new UnsupportedServerRequestError(request.method);
+    }
+    const params = isRecord(request.params) ? request.params : {};
+    const from = typeof params.sessionId === "string" ? params.sessionId : "";
+    if (from !== sessionId && !children.has(from) || isolated) return ACP_CANCELLED;
+    const choices = permissionOptions(params.options);
+    const update = isRecord(params.toolCall) ? params.toolCall : {};
+    const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : "";
+    const merged = mergeAcpToolCall(toolCalls.get(toolCallId), update);
+    if (merged) toolCalls.set(toolCallId, merged);
+    if (context.answerOnce) {
+      const id = choices.find((choice) => choice.kind === "allow_once")?.optionId;
+      return id ? acpSelected(id) : ACP_CANCELLED;
+    }
+    const target = run;
+    if (!target || !merged) return ACP_CANCELLED;
+    const childMeta = isRecord(update._meta) && isRecord(update._meta[CHILD_SESSION_META]) ? update._meta[CHILD_SESSION_META] : void 0;
+    const childId = children.has(from) ? from : typeof childMeta?.id === "string" ? childMeta.id : void 0;
+    const child = childId ? children.get(childId) : void 0;
+    const use = opencodeToolUse(merged);
+    const parentToolCallId = child?.info.parentToolCallId;
+    const response = await askAcpPermission({
+      kind: "approval",
+      toolCall: parentToolCallId ? { ...use, parentToolCallId } : use,
+      choices,
+      ...target.callbacks.onPermissionRequest ? { callback: target.callbacks.onPermissionRequest } : {},
+      ended: target.ended.signal
+    });
+    const outcome = isRecord(response) && isRecord(response.outcome) ? response.outcome : {};
+    const chosen = choices.find((choice) => choice.optionId === outcome.optionId);
+    if (chosen?.kind?.startsWith("reject")) target.rejectedPermission = true;
+    return response;
+  });
+  client.onStderr((chunk) => {
+    const target = run;
+    if (target) safeCallback(() => target.callbacks.onStderr?.(chunk));
+  });
+  client.onClose((error) => {
+    clientDead = true;
+    if (run) finish(run, { error });
+    if (ready) void close();
+  });
+  const defaults = {};
+  let pendingSettings = Promise.resolve();
+  const setOption = async (option, value) => {
+    const response = await client.request("session/set_config_option", { sessionId, configId: option.id, value });
+    if (isRecord(response)) applyConfig(response.configOptions);
+  };
+  const invalid = (message, code) => new OpencodeTurnError(message, { kind: "invalid_request", code });
+  const SETTINGS = ["mode", "model", "thought_level"];
+  const applySettings = async (wanted) => {
+    const before = new Map(SETTINGS.map((category) => [category, currentValue(category)]));
+    let touched = false;
+    const change = async (category, value) => {
+      const option = findOption(configOptions, category);
+      if (!option || option.currentValue === value) return;
+      touched = true;
+      await setOption(option, value);
+    };
+    try {
+      if (wanted.mode !== void 0) {
+        const option = findOption(configOptions, "mode");
+        const modes = option?.values.map((choice) => choice.value) ?? [];
+        if (!modes.includes(wanted.mode)) {
+          throw invalid(`OpenCode mode "${wanted.mode}" is not one of ${modes.join(", ") || "none"}`, "mode_unavailable");
+        }
+        await change("mode", wanted.mode);
+      }
+      if (wanted.model !== void 0) {
+        const listed = findOption(configOptions, "model")?.values.map((choice) => choice.value) ?? [];
+        if (!listed.includes(wanted.model)) {
+          throw invalid(`OpenCode model "${wanted.model}" is not available; choose one of ${listed.join(", ")}`, "model_unavailable");
+        }
+        await change("model", wanted.model);
+      }
+      if (wanted.effort !== void 0) {
+        const levels = findOption(configOptions, "thought_level")?.values.map((choice) => choice.value) ?? [];
+        if (levels.includes(wanted.effort)) {
+          await change("thought_level", wanted.effort);
+        } else if (wanted.strictEffort) {
+          throw invalid(
+            `OpenCode effort "${wanted.effort}" is not offered by ${currentModel() ?? "this model"}${levels.length ? `; choose one of ${levels.join(", ")}` : ""}`,
+            "effort_unavailable"
+          );
+        }
+      }
+    } catch (error) {
+      if (error instanceof TimeoutError) {
+        if (ready) void closeWith(error);
+        throw error;
+      }
+      try {
+        for (const category of touched ? SETTINGS : []) {
+          const option = findOption(configOptions, category);
+          const previous = before.get(category);
+          if (option && previous !== void 0 && option.currentValue !== previous) await setOption(option, previous);
+        }
+      } catch (restoreError) {
+        if (ready) void closeWith(opencodeRequestError(restoreError, "OpenCode could not restore the session's settings"));
+      }
+      throw error;
+    }
+  };
+  const openParams = { cwd, mcpServers: acpMcpServers(options.mcpServers ?? []) };
+  let opened;
+  try {
+    opened = options.forkSessionId ? await client.request("session/fork", { sessionId: options.forkSessionId, ...openParams }, OPEN_TIMEOUT_MS2) : options.resumeSessionId ? await client.request("session/resume", { sessionId: options.resumeSessionId, ...openParams }, OPEN_TIMEOUT_MS2) : await client.request("session/new", openParams, OPEN_TIMEOUT_MS2);
+  } catch (error) {
+    throw opencodeRequestError(error, "OpenCode could not open the session");
+  }
+  const openedRecord = isRecord(opened) ? opened : {};
+  if (!options.resumeSessionId) {
+    if (typeof openedRecord.sessionId !== "string" || !openedRecord.sessionId) {
+      throw new OpencodeTurnError("OpenCode did not return a session id");
+    }
+    sessionId = openedRecord.sessionId;
+  }
+  if (context.owns) context.owned.push(sessionId);
+  applyConfig(openedRecord.configOptions);
+  defaults.model = currentModel();
+  const openModel = options.model === "default" ? defaults.model : options.model;
+  try {
+    await applySettings({
+      model: openModel,
+      effort: options.effort,
+      strictEffort: true,
+      mode: options.mode ?? context.launchMode
+    });
+  } catch (error) {
+    throw opencodeRequestError(error, "OpenCode could not apply the session's settings");
+  }
+  const baseline = {
+    mode: currentValue("mode"),
+    model: currentModel(),
+    effort: currentValue("thought_level")
+  };
+  function restoreBaseline() {
+    if (clientDead || !ready) return;
+    pendingSettings = pendingSettings.then(() => {
+      if (clientDead) return;
+      return applySettings({ model: baseline.model, effort: baseline.effort, mode: isolated ? void 0 : baseline.mode });
+    }).catch((error) => {
+      note(`OpenCode would not restore the session's settings: ${errorMessage(error)}`);
+      void close();
+    });
+  }
+  const newRun = (kind, callbacks) => ({
+    kind,
+    callbacks,
+    done: createDeferred(),
+    prompting: false,
+    buffer: "",
+    lastMessage: "",
+    toolSeen: /* @__PURE__ */ new Set(),
+    toolUses: /* @__PURE__ */ new Set(),
+    toolResults: /* @__PURE__ */ new Set(),
+    openTools: /* @__PURE__ */ new Set(),
+    holding: false,
+    replyStarted: false,
+    cancelRequested: false,
+    rejectedPermission: false,
+    backgroundShell: false,
+    ended: new AbortController(),
+    compactions: /* @__PURE__ */ new Set()
+  });
+  const formatPromptText = (prompt) => (
+    // A slash command such as /compact must come first.
+    options.appendSystemPrompt && !prompt.startsWith("/") ? `${options.appendSystemPrompt}
+
+${prompt}` : prompt
+  );
+  const start = async (kind, turnOptions) => {
+    if (closed) throw new Error("OpenCode session is closed");
+    if (run) throw new Error("OpenCode session already has an active turn");
+    if (opencodeSessionBusy(sessionId)) throw sessionBusy(sessionId);
+    if (turnOptions.signal?.aborted) throw runAborted("opencode");
+    const target = newRun(kind, turnOptions);
+    target.done.promise.catch(() => {
+    });
+    run = target;
+    const abort = () => interrupt(target, runAborted("opencode"));
+    turnOptions.signal?.addEventListener("abort", abort, { once: true });
+    safeCallback(() => turnOptions.onSessionId?.(sessionId));
+    const timer = turnOptions.timeoutMs === void 0 ? void 0 : setTimeout(() => interrupt(target, runTimedOut("opencode", turnOptions.timeoutMs)), turnOptions.timeoutMs);
+    const prepare = async () => {
+      await pendingSettings;
+      if (target.done.settled) return;
+      const model = turnOptions.model === "default" ? defaults.model : turnOptions.model ?? baseline.model;
+      const applying = applySettings({
+        model,
+        effort: turnOptions.effort ?? baseline.effort,
+        strictEffort: turnOptions.effort !== void 0,
+        mode: isolated ? void 0 : turnOptions.mode ?? baseline.mode
+      });
+      pendingSettings = applying.catch(() => {
+      });
+      await applying;
+      if (target.done.settled) return;
+      const blocks = [{ type: "text", text: formatPromptText(turnOptions.prompt) }];
+      if (turnOptions.imagePaths?.length) {
+        const prompt = agent.capabilities.promptCapabilities;
+        if (!isRecord(prompt) || prompt.image !== true) {
+          throw new OpencodeTurnError("This OpenCode takes no images", { kind: "unsupported", code: "images_unsupported" });
+        }
+        for (const path of turnOptions.imagePaths) {
+          blocks.push(await imageBlock(path, (message, code) => new OpencodeTurnError(message, { kind: "invalid_request", code })));
+        }
+      }
+      if (target.done.settled || target.interruption) return;
+      sendPrompt(target, blocks);
+    };
+    try {
+      prepare().catch((error) => finish(target, { error: opencodeRequestError(error, "OpenCode turn failed") }));
+      return await target.done.promise;
+    } finally {
+      turnOptions.signal?.removeEventListener("abort", abort);
+      if (timer) clearTimeout(timer);
+    }
+  };
+  function close() {
+    if (closePromise) return closePromise;
+    closed = true;
+    const closing = createDeferred();
+    closePromise = closing.promise;
+    unregister();
+    commandsHeard.reject(new Error("closed"));
+    interruptChildren();
+    if (run) finish(run, { error: new OpencodeTurnError("OpenCode session closed", { code: "session_closed" }) });
+    void (async () => {
+      await raceTimeout([pendingSettings], SETTINGS_RESTORE_MS, () => new TimeoutError(""), { unref: true }).catch(() => {
+      });
+      const live = !clientDead;
+      if (context.owned.length > 0) {
+        await deleteOpencodeSessions({
+          ids: context.owned,
+          ...live ? { client } : {},
+          start: context.start,
+          ...options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}
+        });
+      } else if (live && agentInfo(agent, "sessionCapabilities", "close")) {
+        await client.request("session/close", { sessionId }, CLOSE_TIMEOUT_MS2).catch(() => {
+        });
+      }
+      client.close();
+      await whenExited;
+      await context.removeTempCwd();
+    })().catch((error) => note(`OpenCode session close failed: ${errorMessage(error)}`)).finally(() => closing.resolve());
+    return closePromise;
+  }
+  const handle = { busy: () => run !== void 0 };
+  const handles = openSessions.get(sessionId) ?? /* @__PURE__ */ new Set();
+  handles.add(handle);
+  openSessions.set(sessionId, handles);
+  function unregister() {
+    handles.delete(handle);
+    if (handles.size === 0 && openSessions.get(sessionId) === handles) openSessions.delete(sessionId);
+  }
+  ready = true;
+  return {
+    get sessionId() {
+      return sessionId;
+    },
+    cwd,
+    get closed() {
+      return closed;
+    },
+    runTurn(turnOptions) {
+      return start("turn", turnOptions);
+    },
+    async compact(compactOptions) {
+      if (!availableCommands.has("compact")) {
+        await raceTimeout([commandsHeard.promise], COMMANDS_WAIT_MS, () => new TimeoutError(""), { unref: true }).catch(() => {
+        });
+      }
+      if (!availableCommands.has("compact")) {
+        throw new OpencodeTurnError("This OpenCode session offers no /compact command", {
+          kind: "unsupported",
+          code: "compaction_unsupported"
+        });
+      }
+      return start("compact", { ...compactOptions, prompt: "/compact" });
+    },
+    async steer({ prompt }) {
+      const target = run;
+      if (!agent.steering) throw new SteerRejectedError("This OpenCode takes no steering");
+      if (closed || !target || target.kind !== "turn" || !target.prompting || target.done.settled || target.cancelRequested) {
+        throw new SteerRejectedError("OpenCode session has no prompt running to steer");
+      }
+      let response;
+      try {
+        response = await client.request("_session/steering", { sessionId, prompt: [{ type: "text", text: prompt }] });
+      } catch (error) {
+        throw new SteerRejectedError(errorMessage(error));
+      }
+      const outcome = isRecord(response) ? response.outcome : void 0;
+      if (outcome !== "injected") {
+        const reason = isRecord(response) && typeof response.reason === "string" ? response.reason : String(outcome);
+        throw new SteerRejectedError(`OpenCode did not take the steer: ${reason}`);
+      }
+    },
+    onClose(handler) {
+      return client.onClose(handler);
+    },
+    close
+  };
+}
+
+// src/run-opencode.ts
+async function runOpencode(opts) {
+  if (opts.signal?.aborted) throw runAborted("opencode");
+  const {
+    prompt,
+    cwd,
+    executablePath,
+    env,
+    signal,
+    timeoutMs,
+    spawnFn,
+    imagePaths,
+    onPermissionRequest,
+    onSessionId,
+    onAssistantText,
+    onAssistantTextDelta,
+    onToolUse,
+    onToolResult,
+    onBackgroundAgentUpdate,
+    onStderr,
+    onUsage,
+    onCompaction,
+    onCompactionStart,
+    onCompactionFailed,
+    onMcpStatus,
+    onMcpElicitation,
+    ...sessionOptions
+  } = opts;
+  const session = await createOpencodeSession({
+    cwd,
+    ...sessionOptions,
+    ...withoutUndefined({ executablePath, env, spawnFn, signal })
+  });
+  try {
+    return await session.runTurn({
+      prompt,
+      ...withoutUndefined({
+        imagePaths,
+        signal,
+        timeoutMs,
+        onPermissionRequest,
+        onSessionId,
+        onAssistantText,
+        onAssistantTextDelta,
+        onToolUse,
+        onToolResult,
+        onBackgroundAgentUpdate,
+        onStderr,
+        onUsage,
+        onCompaction,
+        onCompactionStart,
+        onCompactionFailed,
+        onMcpStatus,
+        onMcpElicitation
+      })
+    });
+  } finally {
+    await session.close();
+  }
+}
+
+// src/opencode-fork.ts
+import { resolve as resolve2 } from "node:path";
+var REQUEST_TIMEOUT_MS = 3e4;
+var CLOSE_TIMEOUT_MS3 = 2e3;
+async function withOpencode(sessionId, options, use) {
+  const cwd = resolve2(options.cwd);
+  const release = reserveOpencodeSession(sessionId);
+  try {
+    const started = await startOpencodeAcp({
+      cwd,
+      env: opencodeChildEnv(options.env ?? process.env, opencodeLaunch({ role: "session" })),
+      ...options.executablePath ? { executablePath: options.executablePath } : {},
+      ...options.spawnFn ? { spawnFn: options.spawnFn } : {},
+      ...options.signal ? { signal: options.signal } : {}
+    });
+    const abort = () => started.client.close();
+    options.signal?.addEventListener("abort", abort, { once: true });
+    try {
+      if (options.signal?.aborted) throw new AbortError();
+      const result = await use(started, cwd);
+      if (options.signal?.aborted) throw new AbortError();
+      return result;
+    } catch (error) {
+      throw options.signal?.aborted ? new AbortError() : error;
+    } finally {
+      options.signal?.removeEventListener("abort", abort);
+      started.client.close();
+      await started.whenExited;
+    }
+  } finally {
+    release();
+  }
+}
+async function forkOpencodeSession(sessionId, options) {
+  return withOpencode(sessionId, options, async ({ client, agent }, cwd) => {
+    if (!hasCapability(agent.capabilities, "sessionCapabilities", "fork")) {
+      throw new OpencodeTurnError("This OpenCode cannot fork sessions", { kind: "unsupported", code: "fork_unsupported" });
+    }
+    let forked;
+    try {
+      forked = await client.request("session/fork", { sessionId, cwd, mcpServers: [] }, REQUEST_TIMEOUT_MS);
+    } catch (error) {
+      throw opencodeRequestError(error, "OpenCode could not fork the session");
+    }
+    const id = isRecord(forked) && typeof forked.sessionId === "string" ? forked.sessionId : void 0;
+    if (!id) throw new OpencodeTurnError("OpenCode did not return the fork's session id");
+    if (hasCapability(agent.capabilities, "sessionCapabilities", "close")) {
+      await client.request("session/close", { sessionId: id }, CLOSE_TIMEOUT_MS3).catch(() => {
+      });
+    }
+    return id;
+  });
+}
+async function deleteOpencodeSession(sessionId, options) {
+  await withOpencode(sessionId, options, async ({ client, agent }) => {
+    if (!hasCapability(agent.capabilities, "sessionCapabilities", "delete")) {
+      throw new OpencodeTurnError("This OpenCode cannot delete sessions", { kind: "unsupported", code: "delete_unsupported" });
+    }
+    try {
+      await client.request("session/delete", { sessionId }, REQUEST_TIMEOUT_MS);
+    } catch (error) {
+      throw opencodeRequestError(error, "OpenCode could not delete the session");
+    }
+  });
 }
 
 // src/run-codex.ts
@@ -4567,12 +6072,12 @@ async function runCodexAppServerTurn(opts, {
     }));
   };
   const emitToolResult = (id, item) => {
-    const exitCode2 = item.exitCode;
+    const exitCode3 = item.exitCode;
     const status2 = text(item.status);
     safeCallback(() => opts.onToolResult?.({
       callId: id,
       content: item,
-      ...typeof exitCode2 === "number" && exitCode2 !== 0 || status2 === "failed" ? { isError: true } : {}
+      ...typeof exitCode3 === "number" && exitCode3 !== 0 || status2 === "failed" ? { isError: true } : {}
     }));
   };
   const webTools = createWebToolTracker({ toolUse: emitToolUse, toolResult: emitToolResult });
@@ -4713,7 +6218,7 @@ async function runCodexAppServerTurn(opts, {
     if (!openedThread) resolvedModel = thread.model;
     safeCallback(() => opts.onSessionId?.(thread.threadId));
     if (interruption) throw interruption;
-    const input2 = [
+    const input3 = [
       { type: "text", text: opts.prompt, text_elements: [] },
       ...(opts.imagePaths ?? []).map((path) => ({ type: "localImage", path }))
     ];
@@ -4726,7 +6231,7 @@ async function runCodexAppServerTurn(opts, {
       turnResult = await Promise.race([
         start === "compact" ? client.request("thread/compact/start", { threadId }, turnStartTimeoutMs) : client.request("turn/start", {
           threadId,
-          input: input2,
+          input: input3,
           cwd: opts.turnCwd ?? opts.cwd,
           ...opts.model ? { model: opts.model } : {},
           ...opts.reasoningEffort ? { effort: opts.reasoningEffort } : {},
@@ -4775,17 +6280,17 @@ async function runCodexAppServerTurn(opts, {
     if (interruption) requestInterrupt();
     const ackStatus = turnStatus(turnResult);
     const ackTerminal = ackStatus !== void 0 && ackStatus !== "completed" && ackStatus !== "inProgress" && ackStatus !== "in_progress";
-    let exitCode2 = 0;
+    let exitCode3 = 0;
     if (ackTerminal && !settled) {
       settled = true;
-      exitCode2 = 1;
+      exitCode3 = 1;
     } else {
       await raceLifecycle(completion.promise);
-      if (ackTerminal) exitCode2 = 1;
+      if (ackTerminal) exitCode3 = 1;
     }
     return {
       text: finalText.trim(),
-      exitCode: exitCode2,
+      exitCode: exitCode3,
       sessionId: thread.threadId,
       ...latestUsage ? { usage: latestUsage } : {}
     };
@@ -5052,14 +6557,14 @@ function execToolSummary(item, planItems2) {
   return summarizeTool(item);
 }
 function execUsage(usage, opts) {
-  const input2 = toTokenCount(usage.input_tokens);
+  const input3 = toTokenCount(usage.input_tokens);
   const cached = toTokenCount(usage.cached_input_tokens);
   const output = toTokenCount(usage.output_tokens);
-  if (input2 + output <= 0) return void 0;
+  if (input3 + output <= 0) return void 0;
   return codexTokenUsage(
     // Input side only (cached included), per the TokenUsage contract — not
     // app-server's totalTokens, which also counts output.
-    { contextTokens: input2, input: input2, cached, output },
+    { contextTokens: input3, input: input3, cached, output },
     opts.model,
     opts.contextWindow ?? contextWindowForModel(opts.model)
   );
@@ -5084,7 +6589,7 @@ async function runIsolatedCodex(opts) {
     cwd: opts.cwd,
     env: childEnv("codex", opts.env ?? process.env)
   });
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve4, reject) => {
     let settled = false;
     let sessionId;
     let finalText = "";
@@ -5179,7 +6684,7 @@ async function runIsolatedCodex(opts) {
         reject(fatalError);
         return;
       }
-      resolve({
+      resolve4({
         text: finalText.trim(),
         exitCode: code ?? -1,
         ...sessionId ? { sessionId } : {},
@@ -5304,27 +6809,30 @@ var PROVIDER_CAPABILITIES = Object.freeze({
     readOnlyTurns: false,
     images: true,
     failedTurn: "rejects"
+  }),
+  opencode: frozen({
+    serviceTiers: false,
+    compactionFocus: false,
+    sideFork: true,
+    lastingFork: true,
+    deleteSession: true,
+    mcpStatus: false,
+    mcpElicitation: false,
+    toolHooks: false,
+    permissionCallback: true,
+    readOnlyTurns: true,
+    images: true,
+    failedTurn: "rejects"
   })
 });
 
 // src/agy-models.ts
-import { mkdtemp as mkdtemp2, rm as rm2 } from "node:fs/promises";
-import { tmpdir as tmpdir2 } from "node:os";
-import { join as join3 } from "node:path";
+import { mkdtemp as mkdtemp3, rm as rm3 } from "node:fs/promises";
+import { tmpdir as tmpdir3 } from "node:os";
+import { join as join4 } from "node:path";
 var DISCOVERY_TIMEOUT_MS = 3e4;
-function selectOption(options, category) {
-  if (!Array.isArray(options)) return void 0;
-  const option = options.filter(isRecord).find((candidate) => candidate.category === category) ?? options.filter(isRecord).find((candidate) => candidate.id === category);
-  if (!option || typeof option.id !== "string") return void 0;
-  const values = Array.isArray(option.options) ? option.options.filter(isRecord).flatMap((choice) => typeof choice.value === "string" ? [{ value: choice.value, ...typeof choice.name === "string" ? { name: choice.name } : {} }] : []) : [];
-  return {
-    id: option.id,
-    ...typeof option.currentValue === "string" ? { currentValue: option.currentValue } : {},
-    values
-  };
-}
 async function listAgyModels(executablePath, _cwd, folders = {}) {
-  const cwd = await mkdtemp2(join3(tmpdir2(), "agent-cli-runner-agy-"));
+  const cwd = await mkdtemp3(join4(tmpdir3(), "agent-cli-runner-agy-"));
   const env = process.env;
   try {
     const { client, whenExited } = await startAgyAcp({ executablePath, cwd, env, ...folders });
@@ -5336,26 +6844,9 @@ async function listAgyModels(executablePath, _cwd, folders = {}) {
       const record2 = isRecord(opened) ? opened : {};
       if (typeof record2.sessionId !== "string") throw new AgyTurnError("agy did not return a session id");
       sessionId = record2.sessionId;
-      const modelOption = selectOption(record2.configOptions, "model");
-      if (!modelOption) throw new AgyTurnError("agy offered no model option");
-      const current = modelOption.currentValue;
-      const models = [];
-      for (const choice of modelOption.values) {
-        const response = await client.request("session/set_config_option", {
-          sessionId,
-          configId: modelOption.id,
-          value: choice.value
-        });
-        const thought = selectOption(isRecord(response) ? response.configOptions : void 0, "thought_level");
-        models.push({
-          id: choice.value,
-          label: choice.name ?? choice.value,
-          efforts: thought?.values.map((level) => level.value) ?? [],
-          ...thought?.currentValue ? { defaultEffort: thought.currentValue } : {},
-          isCurrent: choice.value === current
-        });
-      }
-      return models;
+      return await discoverAcpModels(client, sessionId, record2.configOptions, {
+        fail: () => new AgyTurnError("agy offered no model option")
+      });
     } finally {
       clearTimeout(deadline);
       if (sessionId) await client.request("session/close", { sessionId }, 2e3).catch(() => {
@@ -5365,8 +6856,56 @@ async function listAgyModels(executablePath, _cwd, folders = {}) {
       if (sessionId) await removeAgySessionFiles(agyDataRoot({ env, ...folders }), sessionId);
     }
   } finally {
-    await rm2(cwd, { recursive: true, force: true }).catch(() => {
+    await rm3(cwd, { recursive: true, force: true }).catch(() => {
     });
+  }
+}
+
+// src/opencode-models.ts
+import { resolve as resolve3 } from "node:path";
+var DISCOVERY_TIMEOUT_MS2 = 3e4;
+var CLOSE_TIMEOUT_MS4 = 5e3;
+async function listOpencodeModels(executablePath, folder, options = {}) {
+  const cwd = resolve3(folder);
+  const env = opencodeChildEnv(options.env ?? process.env, opencodeLaunch({ role: "session" }));
+  const launch = { executablePath, cwd, env, ...options.spawnFn ? { spawnFn: options.spawnFn } : {} };
+  const start = (signal) => startOpencodeAcp({ ...launch, signal });
+  const { client, whenExited, agent } = await startOpencodeAcp(launch);
+  let alive = true;
+  client.onClose(() => {
+    alive = false;
+  });
+  let timedOut = false;
+  const deadline = setTimeout(() => {
+    timedOut = true;
+    client.close();
+  }, DISCOVERY_TIMEOUT_MS2);
+  deadline.unref?.();
+  let sessionId;
+  try {
+    const opened = await client.request("session/new", { cwd, mcpServers: [] }, DISCOVERY_TIMEOUT_MS2);
+    const record2 = isRecord(opened) ? opened : {};
+    if (typeof record2.sessionId !== "string") throw new OpencodeTurnError("OpenCode did not return a session id");
+    sessionId = record2.sessionId;
+    return await discoverAcpModels(client, sessionId, record2.configOptions, {
+      fail: (message) => new OpencodeTurnError(message),
+      skipFailedModels: true
+    });
+  } catch (error) {
+    if (timedOut) throw new OpencodeTurnError("OpenCode model discovery timed out", { code: "timeout", cause: error });
+    throw error;
+  } finally {
+    clearTimeout(deadline);
+    if (sessionId) {
+      if (hasCapability(agent.capabilities, "sessionCapabilities", "delete")) {
+        await deleteOpencodeSessions({ ids: [sessionId], ...alive ? { client } : {}, start });
+      } else if (alive) {
+        await client.request("session/close", { sessionId }, CLOSE_TIMEOUT_MS4).catch(() => {
+        });
+      }
+    }
+    client.close();
+    await whenExited;
   }
 }
 
@@ -5411,12 +6950,12 @@ function parseClaudeCliHelp(help) {
   return { aliases, efforts };
 }
 async function readClaudeCliCapabilities(executablePath, cwd) {
-  const { stdout, stderr, exitCode: exitCode2 } = await execCli(executablePath, ["--help"], {
+  const { stdout, stderr, exitCode: exitCode3 } = await execCli(executablePath, ["--help"], {
     env: childEnv("claude"),
     cwd,
     timeoutMs: 5e3
   });
-  if (exitCode2 !== 0) throw new Error(`${executablePath} --help exited with code ${exitCode2}`);
+  if (exitCode3 !== 0) throw new Error(`${executablePath} --help exited with code ${exitCode3}`);
   return parseClaudeCliHelp(`${stdout}
 ${stderr}`);
 }
@@ -5464,6 +7003,7 @@ function createModelCatalogService(config = {}, deps = {}) {
   const discoverCodex = deps.listCodexModels ?? listCodexModels;
   const discoverClaude = deps.getClaudeCapabilities ?? readClaudeCliCapabilities;
   const discoverAgy = deps.listAgyModels ?? listAgyModels;
+  const discoverOpencode = deps.listOpencodeModels ?? listOpencodeModels;
   const now = deps.now ?? (() => /* @__PURE__ */ new Date());
   const hostDefaultEffort = config.defaultEffort?.trim() || void 0;
   const claudeCatalog = async (cwd) => {
@@ -5538,34 +7078,35 @@ function createModelCatalogService(config = {}, deps = {}) {
       })
     };
   };
-  const agyCatalog = async (cwd) => {
-    const configuredModel = config.agyModel?.trim() || void 0;
+  const acpCatalog = async (input3) => {
+    const { configuredModel } = input3;
     const efforts = (ids) => ids.map((effort) => ({ id: effort, label: optionLabel(effort) }));
     const defaultEffortFor = (model) => hostDefaultEffort && model.efforts.includes(hostDefaultEffort) ? hostDefaultEffort : model.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : null;
+    const configured = () => ({
+      provider: input3.provider,
+      source: input3.source.config,
+      fetchedAt: now().toISOString(),
+      supportsCustomModel: false,
+      models: [{
+        id: configuredModel,
+        label: configuredModel,
+        description: config.configuredModelDescription ?? "Configured model",
+        efforts: efforts(hostDefaultEffort ? [hostDefaultEffort] : []),
+        serviceTiers: [],
+        defaultEffort: hostDefaultEffort ?? null,
+        isDefault: true
+      }]
+    });
     let discovered;
     try {
-      const folders = {
-        ...config.agyAppDataDir ? { appDataDir: config.agyAppDataDir } : {},
-        ...config.agyGeminiDir ? { geminiDir: config.agyGeminiDir } : {}
-      };
-      discovered = Object.keys(folders).length > 0 ? await discoverAgy(config.agyPath ?? "agy", cwd, folders) : await discoverAgy(config.agyPath ?? "agy", cwd);
+      discovered = await input3.discover();
     } catch (error) {
       if (!configuredModel) throw error;
-      return {
-        provider: "agy",
-        source: "agy-config",
-        fetchedAt: now().toISOString(),
-        supportsCustomModel: false,
-        models: [{
-          id: configuredModel,
-          label: configuredModel,
-          description: config.configuredModelDescription ?? "Configured model",
-          efforts: efforts(hostDefaultEffort ? [hostDefaultEffort] : []),
-          serviceTiers: [],
-          defaultEffort: hostDefaultEffort ?? null,
-          isDefault: true
-        }]
-      };
+      return configured();
+    }
+    if (discovered.length === 0 && configuredModel) return configured();
+    if (discovered.length === 0 && input3.requireModels) {
+      throw new Error(`${input3.agent} offered no models: sign in to a provider, or set a configured model`);
     }
     const current = discovered.find((model) => model.isCurrent);
     const models = discovered.map((model) => ({
@@ -5577,15 +7118,15 @@ function createModelCatalogService(config = {}, deps = {}) {
       isDefault: false
     }));
     return {
-      provider: "agy",
-      source: "agy-acp",
+      provider: input3.provider,
+      source: input3.source.acp,
       fetchedAt: now().toISOString(),
       supportsCustomModel: false,
       models: [
         {
           id: "default",
           label: current ? `Default (${current.label})` : "Default",
-          description: "Keep the model agy selects for this account",
+          description: `Keep the model ${input3.agent} selects for this account`,
           efforts: efforts(current?.efforts ?? []),
           serviceTiers: [],
           defaultEffort: current ? defaultEffortFor(current) : null,
@@ -5595,6 +7136,27 @@ function createModelCatalogService(config = {}, deps = {}) {
       ]
     };
   };
+  const agyCatalog = (cwd) => {
+    const folders = {
+      ...config.agyAppDataDir ? { appDataDir: config.agyAppDataDir } : {},
+      ...config.agyGeminiDir ? { geminiDir: config.agyGeminiDir } : {}
+    };
+    return acpCatalog({
+      provider: "agy",
+      agent: "agy",
+      source: { acp: "agy-acp", config: "agy-config" },
+      configuredModel: config.agyModel?.trim() || void 0,
+      discover: () => Object.keys(folders).length > 0 ? discoverAgy(config.agyPath ?? "agy", cwd, folders) : discoverAgy(config.agyPath ?? "agy", cwd)
+    });
+  };
+  const opencodeCatalog = (cwd) => acpCatalog({
+    provider: "opencode",
+    agent: "OpenCode",
+    source: { acp: "opencode-acp", config: "opencode-config" },
+    configuredModel: config.opencodeModel?.trim() || void 0,
+    discover: () => discoverOpencode(config.opencodePath ?? "opencode", cwd),
+    requireModels: true
+  });
   return {
     getCatalog(provider, cwd) {
       switch (provider) {
@@ -5604,22 +7166,24 @@ function createModelCatalogService(config = {}, deps = {}) {
           return codexCatalog(cwd);
         case "agy":
           return agyCatalog(cwd);
+        case "opencode":
+          return opencodeCatalog(cwd);
       }
     },
-    validateSelection(catalog, input2) {
-      const model = input2.model?.trim() || null;
+    validateSelection(catalog, input3) {
+      const model = input3.model?.trim() || null;
       const markedDefault = catalog.models.find((candidate) => candidate.isDefault);
       const defaultOption = markedDefault ?? catalog.models[0];
       const option = model ? catalog.models.find((candidate) => candidate.id === model) ?? legacyAgyFamily(catalog, model) : defaultOption;
       if (model && !option && !catalog.supportsCustomModel) {
         throw new Error(`Model is not available: ${model}`);
       }
-      const requestedEffort = input2.effort === void 0 ? (option ?? defaultOption)?.defaultEffort ?? null : input2.effort?.trim() || null;
+      const requestedEffort = input3.effort === void 0 ? (option ?? defaultOption)?.defaultEffort ?? null : input3.effort?.trim() || null;
       const supportedEfforts = (option ?? markedDefault)?.efforts.map((candidate) => candidate.id) ?? CLAUDE_FALLBACK_EFFORTS;
       if (requestedEffort && supportedEfforts.length > 0 && !supportedEfforts.includes(requestedEffort)) {
         throw new Error(`${model ?? "Default model"} does not support effort ${requestedEffort}`);
       }
-      const requestedServiceTier = input2.serviceTier?.trim() || null;
+      const requestedServiceTier = input3.serviceTier?.trim() || null;
       const supportedServiceTiers = option?.serviceTiers.map((candidate) => candidate.id) ?? [];
       if (requestedServiceTier && !supportedServiceTiers.includes(requestedServiceTier)) {
         throw new Error(
@@ -5634,7 +7198,7 @@ function createModelCatalogService(config = {}, deps = {}) {
 // src/agy-release.ts
 import { realpath as realpath2 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { basename, dirname, join as join4 } from "node:path";
+import { basename, dirname, join as join5 } from "node:path";
 
 // src/homebrew.ts
 import { realpath } from "node:fs/promises";
@@ -5642,6 +7206,14 @@ function homebrewCaskAt(path) {
   const match = path.match(/^(.+)\/Caskroom\/([^/]+)\/[^/]+\//);
   if (!match) return null;
   return { cask: match[2], brew: `${match[1]}/bin/brew` };
+}
+function homebrewFormulaAt(path) {
+  const match = path.match(/^(.+)\/Cellar\/([^/]+)\/[^/]+\//);
+  if (!match) return null;
+  return { formula: match[2], brew: `${match[1]}/bin/brew` };
+}
+function homebrewFormulaApiUrl(formula) {
+  return `https://formulae.brew.sh/api/formula/${formula}.json`;
 }
 async function resolveRealPath(executable, env) {
   if (process.platform === "win32") return null;
@@ -5702,7 +7274,7 @@ async function resolveAgyInstall(executable, env) {
   const cask = homebrewCaskAt(real);
   if (cask) return cask.cask === "antigravity-cli" ? { kind: "homebrew", ...cask } : { kind: "unknown" };
   const home = env.HOME ?? homedir2();
-  const binDir = await realpath2(join4(home, ".local", "bin")).catch(() => void 0);
+  const binDir = await realpath2(join5(home, ".local", "bin")).catch(() => void 0);
   if (binDir && basename(real) === "agy" && dirname(real) === binDir) return { kind: "native" };
   return { kind: "unknown" };
 }
@@ -5779,6 +7351,79 @@ function classifyClaudeInstall(realPath, doctor) {
 async function resolveClaudeInstall(executable, env, doctorOutput) {
   const realPath = await resolveRealPath(executable, env);
   return classifyClaudeInstall(realPath, doctorOutput === null ? null : parseClaudeDoctor(doctorOutput));
+}
+
+// src/opencode-install.ts
+import { realpath as realpath3, stat as stat3 } from "node:fs/promises";
+import { homedir as homedir3 } from "node:os";
+import { dirname as dirname2, join as join6 } from "node:path";
+var OPENCODE_NPM_PACKAGE = "@opencode/cli";
+var OPENCODE_NPM_URL = `https://registry.npmjs.org/${OPENCODE_NPM_PACKAGE}`;
+function opencodeInstallAt(real, home) {
+  const formula = homebrewFormulaAt(real);
+  if (formula) return formula.formula === "opencode" ? { kind: "homebrew", ...formula } : { kind: "unknown" };
+  const path = real.replaceAll("\\", "/");
+  if (path === `${home.replaceAll("\\", "/")}/.opencode/bin/opencode`) return { kind: "curl" };
+  const pkg = `/node_modules/${OPENCODE_NPM_PACKAGE}/`;
+  if (!path.includes(pkg)) return { kind: "unknown" };
+  if (path.includes(`/.bun/install/global${pkg}`)) return { kind: "bun" };
+  if (/\/pnpm\/global\//.test(path)) return { kind: "pnpm" };
+  if (path.includes(`/yarn/global${pkg}`)) return { kind: "yarn" };
+  if (path.includes(`/lib${pkg}`) || path.includes(`/npm${pkg}`)) return { kind: "npm" };
+  return { kind: "unknown" };
+}
+var isDirectory = (path) => stat3(path).then((info) => info.isDirectory(), () => false);
+async function windowsPackagePath(shim) {
+  const dir = dirname2(shim);
+  const beside = join6(dir, "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
+  if (await isDirectory(beside)) return join6(beside, "bin", "opencode");
+  if (dir.replaceAll("\\", "/").endsWith("/.bun/bin")) {
+    const global = join6(dir, "..", "install", "global", "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
+    if (await isDirectory(global)) return join6(global, "bin", "opencode");
+  }
+  return void 0;
+}
+async function resolveOpencodeInstall(executable, env, { platform = process.platform } = {}) {
+  const rawHome = env.HOME ?? env.USERPROFILE ?? homedir3();
+  const home = await realpath3(rawHome).catch(() => rawHome);
+  if (platform === "win32") {
+    const found = resolveExecutable(executable, env, { platform });
+    if (!found) return { kind: "unknown" };
+    const real2 = await realpath3(found).catch(() => found);
+    const pkg = await windowsPackagePath(real2);
+    return pkg ? opencodeInstallAt(await realpath3(pkg).catch(() => pkg), home) : { kind: "unknown" };
+  }
+  const real = await resolveRealPath(executable, env);
+  if (!real) return { kind: "unknown" };
+  const curlDir = await realpath3(join6(rawHome, ".opencode", "bin")).catch(() => void 0);
+  if (curlDir && real === join6(curlDir, "opencode")) return { kind: "curl" };
+  return opencodeInstallAt(real, home);
+}
+function stableVersion(value) {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(value);
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : void 0;
+}
+function latestOpencode2(text3) {
+  let document;
+  try {
+    document = JSON.parse(text3);
+  } catch {
+    return null;
+  }
+  if (!isRecord(document)) return null;
+  const tags = isRecord(document["dist-tags"]) ? document["dist-tags"] : {};
+  const latest = typeof tags.latest === "string" ? tags.latest : void 0;
+  if (latest && stableVersion(latest)?.[0] === 2) return latest;
+  const versions = isRecord(document.versions) ? Object.keys(document.versions) : [];
+  let best;
+  for (const version2 of versions) {
+    const parts = stableVersion(version2);
+    if (!parts || parts[0] !== 2) continue;
+    if (!best || parts[1] > best.parts[1] || parts[1] === best.parts[1] && parts[2] > best.parts[2]) {
+      best = { version: version2, parts };
+    }
+  }
+  return best?.version ?? null;
 }
 
 // src/provider-updates.ts
@@ -5904,12 +7549,12 @@ function status(provider, checkedAt, fields) {
 function unknownStatus(provider, checkedAt, reason, installedVersion = null) {
   return status(provider, checkedAt, { state: "unknown", reason, installedVersion });
 }
-function statusFromVersions(input2) {
-  return status(input2.provider, input2.checkedAt, {
-    state: compareVersions(input2.installed, input2.latest) < 0 ? "update_available" : "current",
-    installedVersion: input2.installed.version,
-    latestVersion: input2.latest.version,
-    channel: input2.channel,
+function statusFromVersions(input3) {
+  return status(input3.provider, input3.checkedAt, {
+    state: compareVersions(input3.installed, input3.latest) < 0 ? "update_available" : "current",
+    installedVersion: input3.installed.version,
+    latestVersion: input3.latest.version,
+    channel: input3.channel,
     reason: null
   });
 }
@@ -5939,6 +7584,29 @@ function jsonVersion(text3) {
   }
   return isRecord(parsed) && typeof parsed.version === "string" ? parseVersion2(parsed.version) : null;
 }
+function formulaVersion(text3) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text3);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || !isRecord(parsed.versions)) return null;
+  const stable = parsed.versions.stable;
+  return typeof stable === "string" ? parseVersion2(stable) : null;
+}
+function localFormulaVersion(text3) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text3);
+  } catch {
+    return null;
+  }
+  const formula = isRecord(parsed) && Array.isArray(parsed.formulae) ? parsed.formulae[0] : void 0;
+  return isRecord(formula) ? formulaVersion(JSON.stringify(formula)) : null;
+}
+var BREW_INFO_TIMEOUT_MS = 3e4;
+var OPENCODE_MAJOR = 2;
 var CODEX_UNKNOWN_UPDATE_ACTION = "manual or unknown";
 function createProviderUpdateService(config = {}, deps = {}) {
   const runCommand = deps.runCommand ?? execCli;
@@ -5948,10 +7616,11 @@ function createProviderUpdateService(config = {}, deps = {}) {
   const claudeInstall = deps.resolveClaudeInstall ?? resolveClaudeInstall;
   const codexInstall = deps.resolveCodexInstall ?? defaultResolveCodexInstall;
   const agyInstall = deps.resolveAgyInstall ?? resolveAgyInstall;
+  const opencodeInstall = deps.resolveOpencodeInstall ?? resolveOpencodeInstall;
   const brewQueue = createBrewQueue();
-  async function resolved(resolve, fallback) {
+  async function resolved(resolve4, fallback) {
     try {
-      return await resolve();
+      return await resolve4();
     } catch {
       return fallback;
     }
@@ -6075,6 +7744,32 @@ function createProviderUpdateService(config = {}, deps = {}) {
     if (!latest) return unknownStatus("agy", checkedAt, "version_unavailable", installed.version);
     return statusFromVersions({ provider: "agy", installed, latest, channel: null, checkedAt });
   }
+  async function latestOpencode(install) {
+    if (install.kind === "homebrew") {
+      const latest = await latestFrom(homebrewFormulaApiUrl(install.formula), formulaVersion);
+      return latest?.major === OPENCODE_MAJOR ? latest : null;
+    }
+    return latestFrom(OPENCODE_NPM_URL, (text3) => {
+      const version2 = latestOpencode2(text3);
+      return version2 ? parseVersion2(version2) : null;
+    });
+  }
+  async function checkOpencode(checkedAt) {
+    const executable = executableFor("opencode");
+    const env = childEnv("opencode", baseEnv);
+    const installed = await installedVersion("opencode", executable, env, checkedAt);
+    if ("state" in installed) return installed;
+    if (installed.major !== OPENCODE_MAJOR) {
+      return unknownStatus("opencode", checkedAt, "unsupported_installation", installed.version);
+    }
+    const install = await resolved(() => opencodeInstall(executable, env), { kind: "unknown" });
+    if (install.kind === "unknown") {
+      return unknownStatus("opencode", checkedAt, "unsupported_installation", installed.version);
+    }
+    const latest = await latestOpencode(install);
+    if (!latest) return unknownStatus("opencode", checkedAt, "version_unavailable", installed.version);
+    return statusFromVersions({ provider: "opencode", installed, latest, channel: null, checkedAt });
+  }
   const check = async (provider) => {
     const checkedAt = now().toISOString();
     switch (provider) {
@@ -6084,6 +7779,8 @@ function createProviderUpdateService(config = {}, deps = {}) {
         return checkCodex(checkedAt);
       case "agy":
         return checkAgy(checkedAt);
+      case "opencode":
+        return checkOpencode(checkedAt);
     }
   };
   function executableFor(provider) {
@@ -6094,6 +7791,8 @@ function createProviderUpdateService(config = {}, deps = {}) {
         return config.codexPath ?? "codex";
       case "agy":
         return config.agyPath ?? "agy";
+      case "opencode":
+        return config.opencodePath ?? "opencode";
     }
   }
   function refusal(provider, reason, error, output = "") {
@@ -6199,6 +7898,71 @@ function createProviderUpdateService(config = {}, deps = {}) {
         );
     }
   }
+  async function applyOpencode(executable, env) {
+    let command;
+    try {
+      command = await runCommand(executable, ["--version"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+    } catch (error) {
+      return failureFromError("opencode", executable, { args: "--version", timeoutMs: CHECK_TIMEOUT_MS }, error);
+    }
+    const installed = parseVersion2(combinedOutput(command.stdout, command.stderr));
+    if (!installed || installed.major !== OPENCODE_MAJOR) {
+      return refusal(
+        "opencode",
+        "unsupported_installation",
+        `This is OpenCode ${installed?.version ?? "of an unknown version"}; this library updates OpenCode 2.x. Install it with \`npm install -g @opencode/cli\`.`
+      );
+    }
+    const install = await resolved(() => opencodeInstall(executable, env), { kind: "unknown" });
+    if (install.kind === "unknown") {
+      return refusal("opencode", "install_method_unknown", "Could not tell how OpenCode was installed, so its updater was not run.");
+    }
+    let upgraded;
+    let expected;
+    if (install.kind === "homebrew") {
+      let local = null;
+      try {
+        const info = await runCommand(install.brew, ["info", "--json=v2", install.formula], { env, timeoutMs: BREW_INFO_TIMEOUT_MS });
+        local = localFormulaVersion(info.stdout);
+      } catch (error) {
+        return failureFromError("opencode", install.brew, { args: "info", timeoutMs: BREW_INFO_TIMEOUT_MS }, error);
+      }
+      if (!local || local.major !== OPENCODE_MAJOR) {
+        return refusal(
+          "opencode",
+          "unsupported_installation",
+          `brew would install OpenCode ${local?.version ?? "of an unknown version"}; this library updates OpenCode 2.x only.`
+        );
+      }
+      expected = local;
+      const brewEnv = { ...env, HOMEBREW_NO_AUTO_UPDATE: "1" };
+      upgraded = await brewQueue(() => runInstaller("opencode", install.brew, ["upgrade", install.formula], brewEnv));
+    } else {
+      const target = await latestOpencode(install);
+      if (!target) {
+        return { provider: "opencode", ok: false, exitCode: null, output: "", error: "Could not read the newest OpenCode 2.x release.", reason: null };
+      }
+      if (compareVersions(installed, target) >= 0) {
+        return {
+          provider: "opencode",
+          ok: true,
+          exitCode: null,
+          output: `OpenCode ${installed.version} is already at or past ${target.version}.`,
+          error: null,
+          reason: null
+        };
+      }
+      expected = target;
+      upgraded = await runInstaller("opencode", executable, ["upgrade", target.version, "--method", install.kind], env);
+    }
+    if (!upgraded.ok) return upgraded;
+    const after = await installedVersion("opencode", executable, env, now().toISOString());
+    if ("state" in after || compareVersions(after, expected) !== 0) {
+      const seen = "state" in after ? "no version" : after.version;
+      return { ...upgraded, ok: false, error: `OpenCode still reports ${seen} after upgrading to ${expected.version}.` };
+    }
+    return upgraded;
+  }
   async function applyCodex(executable, env) {
     const install = await resolved(() => codexInstall(executable, env), { kind: "other" });
     return install.kind === "homebrew" ? upgradeCask("codex", install, env) : runInstaller("codex", executable, ["update"], env);
@@ -6213,6 +7977,8 @@ function createProviderUpdateService(config = {}, deps = {}) {
         return applyCodex(executable, env);
       case "agy":
         return applyAgy(executable, env);
+      case "opencode":
+        return applyOpencode(executable, env);
     }
   };
   return {
@@ -6220,7 +7986,8 @@ function createProviderUpdateService(config = {}, deps = {}) {
     checkAll: () => Promise.all([
       check("claude"),
       check("codex"),
-      check("agy")
+      check("agy"),
+      check("opencode")
     ]),
     apply
   };
@@ -6241,6 +8008,11 @@ export {
   CodexTurnError,
   KNOWN_CONTEXT_WINDOWS,
   MissingCliError,
+  OPENCODE_INTERRUPT_GRACE_MS,
+  OPENCODE_REPLY_QUIET_MS,
+  OPENCODE_STRIPPED_ENV_VARS,
+  OPENCODE_SUBAGENT_HOLD_MS,
+  OpencodeTurnError,
   PROVIDER_CAPABILITIES,
   ProviderTurnError,
   SteerRejectedError,
@@ -6255,13 +8027,17 @@ export {
   createCodexAppServerClient,
   createCodexAppServerSession,
   createModelCatalogService,
+  createOpencodeSession,
   createProviderUpdateService,
   deleteClaudeSession,
+  deleteOpencodeSession,
   forkClaudeSession,
   forkCodexThread,
+  forkOpencodeSession,
   parseClaudeCliHelp,
   runAgy,
   runClaude,
-  runCodex
+  runCodex,
+  runOpencode
 };
 //# sourceMappingURL=index.js.map

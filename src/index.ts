@@ -68,6 +68,8 @@ export type {
   OpencodeTurnOptions,
 } from "./opencode-session.js";
 export type { OpencodePermissionMode } from "./opencode-config.js";
+export { deleteOpencodeSession, forkOpencodeSession } from "./opencode-fork.js";
+export type { OpencodeSessionToolOptions } from "./opencode-fork.js";
 export type { AcpPermissionAnswer, AcpPermissionCallback, AcpPermissionRequest } from "./acp-permission.js";
 export { runCodex } from "./run-codex.js";
 export {

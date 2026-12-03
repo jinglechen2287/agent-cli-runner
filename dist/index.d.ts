@@ -7,7 +7,7 @@ import { SpawnOptions, ChildProcess } from 'node:child_process';
  * The capabilities are facts about the CLIs as this library drives them;
  * host policy (which turns a product allows, say) stays with the host.
  */
-type AgentProvider = "claude" | "codex" | "agy";
+type AgentProvider = "claude" | "codex" | "agy" | "opencode";
 /** What this library can do with one CLI. */
 interface ProviderCapabilities {
     /** A turn can run on a chosen service tier (`serviceTier`). */
@@ -17,9 +17,10 @@ interface ProviderCapabilities {
     /** A run can be a throwaway fork of a session (`forkSessionId`). */
     sideFork: boolean;
     /** A session can be copied into a new one that carries on
-     * (`forkClaudeSession` / `forkCodexThread`). */
+     * (`forkClaudeSession` / `forkCodexThread` / `forkOpencodeSession`). */
     lastingFork: boolean;
-    /** A saved session can be deleted (`deleteClaudeSession`). */
+    /** A saved session can be deleted (`deleteClaudeSession` /
+     * `deleteOpencodeSession`). */
     deleteSession: boolean;
     /** `onMcpStatus` fires (on long-lived sessions). */
     mcpStatus: boolean;
@@ -31,7 +32,7 @@ interface ProviderCapabilities {
      * (`onPermissionRequest`). */
     permissionCallback: boolean;
     /** A turn can be held read-only by the CLI (Codex's read-only sandbox,
-     * Claude's plan permission mode). */
+     * Claude's plan permission mode, OpenCode's `plan` policies). */
     readOnlyTurns: boolean;
     /** Prompts can carry local images (`imagePaths`). */
     images: boolean;
@@ -99,7 +100,8 @@ declare const CLAUDE_CONTEXT_WINDOWS: Readonly<Record<string, number>>;
  * can't be determined. Consults {@link KNOWN_CONTEXT_WINDOWS} first. Claude ids
  * resolve through {@link CLAUDE_CONTEXT_WINDOWS} (1M for any `[1m]` variant,
  * and a generation guess for models newer than the table); Codex `gpt-5.6*` /
- * other `gpt-5*` models get 372k / 272k.
+ * other `gpt-5*` models get 372k / 272k. An OpenCode `provider/` prefix is
+ * ignored.
  */
 declare function contextWindowForModel(model: string | undefined): number | undefined;
 
@@ -155,8 +157,9 @@ interface BackgroundAgentProgress {
     lastToolName?: string;
 }
 interface BackgroundAgentInfo {
-    /** Claude task id, Codex child thread id, or the agy tool call that
-     * started the subagent. Stable within the parent turn. */
+    /** Claude task id, Codex child thread id, the agy tool call that started
+     * the subagent, or OpenCode's child session id. Stable within the parent
+     * turn. */
     id: string;
     provider: AgentProvider;
     /** Tool invocation that originally spawned the agent, when reported. */
@@ -260,7 +263,7 @@ interface AgentCallbacks {
     onCompaction?: (info: CompactionInfo) => void;
     /** The CLI began compacting; onCompaction or onCompactionFailed ends it, or the turn settling does. */
     onCompactionStart?: (info: CompactionStartInfo) => void;
-    /** Claude only: the CLI ended a compaction without compacting (it failed, or a hook or the CLI called it off), and the turn may go on. */
+    /** Claude and OpenCode: the CLI ended a compaction without compacting (it failed, or a hook or the CLI called it off), and the turn may go on. */
     onCompactionFailed?: (info: CompactionFailureInfo) => void;
     /** Fired with the MCP servers' status at the start of each turn on a
      * long-lived session and whenever one changes during it. Each call is a
@@ -301,8 +304,8 @@ interface RunResult {
     /** Final assistant text of the turn ("" when the CLI produced none). */
     text: string;
     exitCode: number;
-    /** Claude session id / Codex thread id / agy session id, when the CLI
-     * reported one. */
+    /** Claude session id / Codex thread id / agy or OpenCode session id, when
+     * the CLI reported one. */
     sessionId?: string;
     /** The latest context-usage snapshot of the turn, when the CLI reported any
      * token counts. Matches the final {@link AgentCallbacks.onUsage} value. */
@@ -801,6 +804,53 @@ interface ForkCodexThreadOptions {
  * ends. Answers the new thread's id. */
 declare function forkCodexThread(options: ForkCodexThreadOptions): Promise<string>;
 
+/** An MCP server for a session, in this library's shape. */
+type AcpMcpServer = {
+    type?: "stdio";
+    name: string;
+    command: string;
+    args?: string[];
+    env?: Record<string, string>;
+} | {
+    type: "http" | "sse";
+    name: string;
+    url: string;
+    headers?: Record<string, string>;
+};
+interface AcpModelDescriptor {
+    /** The model option value the agent takes in `session/set_config_option`. */
+    id: string;
+    label: string;
+    /** The model's thinking levels, empty when it has none. */
+    efforts: string[];
+    /** The thinking level the agent selects for it. */
+    defaultEffort?: string;
+    /** The agent's current model for a new session. */
+    isCurrent: boolean;
+}
+
+/**
+ * Answering an Agent Client Protocol (ACP) agent's `session/request_permission`
+ * through the host's callback: shared by every ACP provider, which each decide
+ * first whether a request reaches the host at all.
+ */
+
+interface AcpPermissionRequest {
+    /** `question`: the agent's own question to the user, not an approval. */
+    kind: "approval" | "question";
+    toolCall: ToolUseInfo;
+    options: Array<{
+        id: string;
+        name: string;
+        kind: string;
+    }>;
+}
+/** An option id from the request, or "cancel". */
+type AcpPermissionAnswer = string;
+type AcpPermissionCallback = (request: AcpPermissionRequest, context: {
+    signal: AbortSignal;
+}) => Promise<AcpPermissionAnswer>;
+
 declare class AbortError extends Error {
     readonly name = "AbortError";
     constructor(message?: string);
@@ -876,6 +926,20 @@ declare class AgyAuthError extends ProviderTurnError {
         data?: unknown;
     });
 }
+interface OpencodeTurnErrorOptions extends ProviderTurnErrorOptions {
+    /** The ACP stop reason the prompt ended with, when it ended with one. */
+    stopReason?: string;
+    /** The turn's last assistant prose. */
+    text?: string;
+}
+/** A failed OpenCode turn: a stop reason other than `end_turn`, an error
+ * OpenCode answered a request with, or a request the session refused. */
+declare class OpencodeTurnError extends ProviderTurnError {
+    name: string;
+    readonly stopReason?: string;
+    readonly text?: string;
+    constructor(message: string, options?: OpencodeTurnErrorOptions);
+}
 /** Thrown by a {@link CodexServerRequestHandler} for a method it does not
  * take: the server gets "method not found", as if nothing were registered. */
 declare class UnsupportedServerRequestError extends Error {
@@ -920,33 +984,11 @@ declare const AGY_INTERRUPT_GRACE_MS = 15000;
  * (agy 1.5.13: default, accept-edits, auto, plan). */
 type AgyMode = string;
 /** An MCP server for the session, in this library's shape. */
-type AgyMcpServer = {
-    type?: "stdio";
-    name: string;
-    command: string;
-    args?: string[];
-    env?: Record<string, string>;
-} | {
-    type: "http" | "sse";
-    name: string;
-    url: string;
-    headers?: Record<string, string>;
-};
-interface AgyPermissionRequest {
-    /** `question`: agy's own question to the user (an `interaction_` call). */
-    kind: "approval" | "question";
-    toolCall: ToolUseInfo;
-    options: Array<{
-        id: string;
-        name: string;
-        kind: string;
-    }>;
-}
+type AgyMcpServer = AcpMcpServer;
+type AgyPermissionRequest = AcpPermissionRequest;
 /** An option id from the request, or "cancel". */
-type AgyPermissionAnswer = string;
-type AgyPermissionCallback = (request: AgyPermissionRequest, context: {
-    signal: AbortSignal;
-}) => Promise<AgyPermissionAnswer>;
+type AgyPermissionAnswer = AcpPermissionAnswer;
+type AgyPermissionCallback = AcpPermissionCallback;
 /** Callbacks for output agy produces while no turn is open. */
 interface AgyContinuationHandlers extends AgentCallbacks {
     onPermissionRequest?: AgyPermissionCallback;
@@ -1050,6 +1092,109 @@ type RunAgyOptions = CommonRunOptions & Omit<CreateAgySessionOptions, "cwd" | "e
 /** One agy turn: open a session (or resume one), run the prompt, close it. */
 declare function runAgy(opts: RunAgyOptions): Promise<RunResult>;
 
+/** How much an OpenCode session may do without asking, in Claude's names. */
+type OpencodePermissionMode = "manual" | "acceptEdits" | "plan" | "bypassPermissions";
+
+/** How long a cancelled prompt may take to answer before the process is stopped. */
+declare const OPENCODE_INTERRUPT_GRACE_MS = 15000;
+/** How long a turn held for subagents waits, after the last of them finished
+ * and the parent went quiet, before deciding the parent's reply is over. */
+declare const OPENCODE_REPLY_QUIET_MS = 3000;
+/** The longest a turn waits for subagents after its prompt answered. */
+declare const OPENCODE_SUBAGENT_HOLD_MS: number;
+/** An MCP server for the session. OpenCode takes stdio and http servers. */
+type OpencodeMcpServer = AcpMcpServer;
+type OpencodePermissionCallback = AcpPermissionCallback;
+interface CreateOpencodeSessionOptions {
+    cwd: string;
+    executablePath?: string;
+    env?: NodeJS.ProcessEnv;
+    spawnFn?: SpawnFn;
+    /** Gives up on opening the session. */
+    signal?: AbortSignal;
+    resumeSessionId?: string;
+    /** Open a throwaway copy of this session: read-only, deleted on close. */
+    forkSessionId?: string;
+    /** The model for every turn that doesn't name its own, as
+     * `provider/model`; "default" keeps OpenCode's own choice. */
+    model?: string;
+    /** A thinking level the session's model offers (OpenCode's variant). */
+    effort?: string;
+    /** OpenCode's mode (agent), e.g. `build` or `plan`. */
+    mode?: string;
+    permissionMode?: OpencodePermissionMode;
+    /** Raw OpenCode config, merged after the permission mode's. Its
+     * `permissions` and `policies` lists are appended to the mode's. */
+    config?: Record<string, unknown>;
+    appendSystemPrompt?: string;
+    mcpServers?: OpencodeMcpServer[];
+    /** A one-off metadata run: a fresh temp cwd, no tools, nothing left behind. */
+    isolated?: boolean;
+    /** A session deleted when it closes. It cannot resume a session. */
+    ephemeral?: boolean;
+    interruptGraceMs?: number;
+    /** See {@link OPENCODE_REPLY_QUIET_MS}. */
+    replyQuietMs?: number;
+    /** See {@link OPENCODE_SUBAGENT_HOLD_MS}. */
+    subagentHoldMs?: number;
+    /** Short notes on cleanup that failed, such as a session OpenCode would
+     * not delete. */
+    onDiagnostic?: (message: string) => void;
+}
+type OpencodeTurnOptions = AgentCallbacks & {
+    prompt: string;
+    imagePaths?: string[];
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    model?: string;
+    effort?: string;
+    mode?: string;
+    onPermissionRequest?: OpencodePermissionCallback;
+};
+type OpencodeCompactOptions = AgentCallbacks & {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+};
+interface OpencodeSession {
+    readonly sessionId: string;
+    readonly cwd: string;
+    readonly closed: boolean;
+    runTurn(options: OpencodeTurnOptions): Promise<RunResult>;
+    /** Hand more input to the running prompt. Rejects with SteerRejectedError
+     * when no prompt is running. */
+    steer(options: {
+        prompt: string;
+    }): Promise<void>;
+    /** Compact the conversation with OpenCode's `/compact`, as a turn of its own. */
+    compact(options: OpencodeCompactOptions): Promise<RunResult>;
+    onClose(handler: (error: Error) => void): () => void;
+    close(): Promise<void>;
+}
+declare function createOpencodeSession(options: CreateOpencodeSessionOptions): Promise<OpencodeSession>;
+
+type RunOpencodeOptions = CommonRunOptions & Omit<CreateOpencodeSessionOptions, "cwd" | "executablePath" | "env" | "spawnFn" | "signal"> & Pick<OpencodeTurnOptions, "imagePaths" | "onPermissionRequest">;
+/** One OpenCode turn: open a session (or resume or fork one), run the prompt,
+ * close it. */
+declare function runOpencode(opts: RunOpencodeOptions): Promise<RunResult>;
+
+interface OpencodeSessionToolOptions {
+    /** The folder OpenCode runs in, normally the session's own. */
+    cwd: string;
+    executablePath?: string;
+    env?: NodeJS.ProcessEnv;
+    spawnFn?: SpawnFn;
+    signal?: AbortSignal;
+}
+/** Copy a saved session into a new one that carries on, and return its id.
+ * Fork only an idle session: OpenCode copies a turn that is still running,
+ * and the copy runs that turn's unfinished tool call again on its first turn.
+ * A source open in this process with a turn running is refused, and no turn
+ * can start on it until the fork is done. */
+declare function forkOpencodeSession(sessionId: string, options: OpencodeSessionToolOptions): Promise<string>;
+/** Delete a saved session. A session open in this process with a turn
+ * running is refused, and no turn can start on it meanwhile. */
+declare function deleteOpencodeSession(sessionId: string, options: OpencodeSessionToolOptions): Promise<void>;
+
 /**
  * Child-process plumbing shared by every runner: finding a CLI, launching it
  * (through cmd.exe for a Windows batch shim), reading its output, and
@@ -1066,6 +1211,10 @@ declare const CODEX_STRIPPED_ENV_VARS: readonly ["CODEX_THREAD_ID"];
 /** agy sets this inside its own tool shells; stripped so an agy session
  * started from within another agy session does not inherit its conversation. */
 declare const AGY_STRIPPED_ENV_VARS: readonly ["ANTIGRAVITY_CONVERSATION_ID"];
+/** OpenCode sets these inside the shells it runs for its tools; stripped so
+ * an OpenCode session started from within another one does not inherit its
+ * session or client. */
+declare const OPENCODE_STRIPPED_ENV_VARS: readonly ["OPENCODE", "OPENCODE_CLIENT", "OPENCODE_SESSION_ID", "OPENCODE_TERMINAL"];
 
 /** Thread config for a forked side run: no web search, and every tool
  * feature off, so the copy can only answer from its history. The run adds
@@ -1088,17 +1237,7 @@ declare const CODEX_FORK_CONFIG: {
     };
 };
 
-interface AgyModelDescriptor {
-    /** The model option value agy takes in `session/set_config_option`. */
-    id: string;
-    label: string;
-    /** The model's thinking levels, empty when it has none. */
-    efforts: string[];
-    /** The thinking level agy selects for it. */
-    defaultEffort?: string;
-    /** agy's current model for a new session. */
-    isCurrent: boolean;
-}
+type AgyModelDescriptor = AcpModelDescriptor;
 /** Every model agy offers this account, with its thinking levels. */
 /** agy's `--app-data-dir` and `--gemini-dir`, for a host whose sessions use
  * their own profile. */
@@ -1107,13 +1246,15 @@ interface AgyDiscoveryFolders {
     geminiDir?: string;
 }
 
+type OpencodeModelDescriptor = AcpModelDescriptor;
+
 /**
  * Live model discovery for every provider, shared by hosts that let users
  * pick a model/effort: Codex models come from the app-server's `model/list`
  * API (with per-model reasoning efforts and service tiers); Claude aliases
  * and effort levels are parsed from the installed CLI's `--help`, with
- * static fallbacks when discovery is unavailable; agy models and their
- * thinking levels come from a throwaway ACP session.
+ * static fallbacks when discovery is unavailable; agy and OpenCode models
+ * and their thinking levels come from a throwaway ACP session.
  *
  * Policy stays with the host: `config.defaultEffort` names the effort a host
  * sends when a thread has none saved (advertised as each model's
@@ -1144,7 +1285,7 @@ interface ModelOption {
 }
 interface ModelCatalog {
     provider: ModelCatalogProvider;
-    source: "codex-app-server" | "codex-config" | "claude-cli" | "claude-fallback" | "agy-acp" | "agy-config";
+    source: "codex-app-server" | "codex-config" | "claude-cli" | "claude-fallback" | "agy-acp" | "agy-config" | "opencode-acp" | "opencode-config";
     fetchedAt: string;
     supportsCustomModel: boolean;
     models: ModelOption[];
@@ -1203,11 +1344,17 @@ interface ModelCatalogConfig {
     /** The catalog's only entry when agy discovery fails. Without it the
      * discovery error is thrown. */
     agyModel?: string;
+    /** OpenCode binary for ACP discovery. Defaults to "opencode" on PATH. */
+    opencodePath?: string;
+    /** The catalog's only entry when OpenCode discovery fails or lists nothing.
+     * Without it a discovery error is thrown. */
+    opencodeModel?: string;
 }
 interface ModelCatalogDeps {
     listCodexModels?: (executablePath: string, cwd: string) => Promise<CodexModelDescriptor[]>;
     getClaudeCapabilities?: (executablePath: string, cwd: string) => Promise<ClaudeCliCapabilities>;
     listAgyModels?: (executablePath: string, cwd: string, folders?: AgyDiscoveryFolders) => Promise<AgyModelDescriptor[]>;
+    listOpencodeModels?: (executablePath: string, cwd: string) => Promise<OpencodeModelDescriptor[]>;
     now?: () => Date;
 }
 interface ClaudeCliCapabilities {
@@ -1250,6 +1397,18 @@ type ClaudeInstall =
  | {
     kind: "other";
     manager: string;
+} | {
+    kind: "unknown";
+};
+
+/** The install methods `opencode upgrade --method` takes that this library
+ * recognizes, plus Homebrew, which is upgraded through brew. */
+type OpencodeInstall = {
+    kind: "homebrew";
+    formula: string;
+    brew: string;
+} | {
+    kind: "curl" | "npm" | "pnpm" | "bun" | "yarn";
 } | {
     kind: "unknown";
 };
@@ -1297,6 +1456,7 @@ interface ProviderUpdateServiceConfig {
     claudePath?: string;
     codexPath?: string;
     agyPath?: string;
+    opencodePath?: string;
     env?: NodeJS.ProcessEnv;
 }
 interface ProviderUpdateCommandOptions {
@@ -1322,6 +1482,8 @@ interface ProviderUpdateServiceDeps {
     resolveCodexInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<CodexInstall>;
     /** How the agy at this path was installed. */
     resolveAgyInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<AgyInstall>;
+    /** How the OpenCode at this path was installed. */
+    resolveOpencodeInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<OpencodeInstall>;
 }
 type CodexInstall = {
     kind: "homebrew";
@@ -1332,4 +1494,4 @@ type CodexInstall = {
 };
 declare function createProviderUpdateService(config?: ProviderUpdateServiceConfig, deps?: ProviderUpdateServiceDeps): ProviderUpdateService;
 
-export { AGY_INTERRUPT_GRACE_MS, AGY_STRIPPED_ENV_VARS, AbortError, type AgentCallbacks, type AgentProvider, AgyAuthError, type AgyCompactOptions, type AgyContinuationHandlers, type AgyInstall, type AgyLastStep, type AgyMcpServer, type AgyMode, type AgyPermissionAnswer, type AgyPermissionCallback, type AgyPermissionRequest, type AgySession, type AgyStepReader, AgyTurnError, type AgyTurnErrorOptions, type AgyTurnOptions, type BackgroundAgentInfo, type BackgroundAgentProgress, type BackgroundAgentStatus, CLAUDE_ABSORBED_FOLLOW_UP_GRACE_MS, CLAUDE_CONTEXT_WINDOWS, CLAUDE_FOLLOW_UP_GRACE_MS, CLAUDE_INTERRUPT_GRACE_MS, CLAUDE_STRIPPED_ENV_VARS, CODEX_FORK_CONFIG, CODEX_STRIPPED_ENV_VARS, type ClaudeChannel, type ClaudeCliCapabilities, type ClaudeContextUsage, type ClaudeHooks, type ClaudeInstall, type ClaudePermissionMode, type ClaudeQuery, type ClaudeQueryFn, type ClaudeSession, type ClaudeSessionCompactOptions, type ClaudeSessionState, type ClaudeSessionSteerOptions, type ClaudeSessionTurnOptions, type ClaudeTurnOutcome, type ClaudeTurnTranslator, type ClaudeTurnTranslatorOptions, type CodexAppServerClient, type CodexAppServerCompactOptions, type CodexAppServerSession, type CodexAppServerSteerOptions, type CodexAppServerTurnOptions, type CodexConfigOverrides, type CodexInstall, type CodexJsonValue, type CodexModelDescriptor, type CodexSandboxPolicy, type CodexServerRequest, type CodexServerRequestHandler, CodexTurnError, type CommonRunOptions, type CompactionFailureInfo, type CompactionInfo, type CompactionStartInfo, type CreateAgySessionOptions, type CreateClaudeSessionOptions, type CreateCodexAppServerClientOptions, type CreateCodexAppServerSessionOptions, type ForkCodexThreadOptions, KNOWN_CONTEXT_WINDOWS, type McpElicitationRequest, type McpElicitationResponse, type McpServerStatusInfo, MissingCliError, type ModelCatalog, type ModelCatalogConfig, type ModelCatalogDeps, type ModelCatalogProvider, type ModelCatalogService, type ModelEffortOption, type ModelOption, type ModelSelection, type ModelSelectionInput, type ModelServiceTierOption, PROVIDER_CAPABILITIES, type ProviderCapabilities, ProviderTurnError, type ProviderTurnErrorKind, type ProviderTurnErrorOptions, type ProviderUpdateApplyReason, type ProviderUpdateApplyResult, type ProviderUpdateCommandOptions, type ProviderUpdateCommandResult, type ProviderUpdateFetchOptions, type ProviderUpdateProvider, type ProviderUpdateReason, type ProviderUpdateService, type ProviderUpdateServiceConfig, type ProviderUpdateServiceDeps, type ProviderUpdateState, type ProviderUpdateStatus, type RunAgyOptions, type RunClaudeOptions, type RunCodexOptions, type RunResult, type SpawnFn, SteerRejectedError, TimeoutError, type TokenUsage, type ToolPlanItem, type ToolResultInfo, type ToolUseInfo, UnsupportedServerRequestError, collectCodexModels, contextWindowForModel, createAgySession, createClaudeSession, createClaudeSessionState, createClaudeTurnTranslator, createCodexAppServerClient, createCodexAppServerSession, createModelCatalogService, createProviderUpdateService, deleteClaudeSession, forkClaudeSession, forkCodexThread, parseClaudeCliHelp, runAgy, runClaude, runCodex };
+export { AGY_INTERRUPT_GRACE_MS, AGY_STRIPPED_ENV_VARS, AbortError, type AcpPermissionAnswer, type AcpPermissionCallback, type AcpPermissionRequest, type AgentCallbacks, type AgentProvider, AgyAuthError, type AgyCompactOptions, type AgyContinuationHandlers, type AgyInstall, type AgyLastStep, type AgyMcpServer, type AgyMode, type AgyPermissionAnswer, type AgyPermissionCallback, type AgyPermissionRequest, type AgySession, type AgyStepReader, AgyTurnError, type AgyTurnErrorOptions, type AgyTurnOptions, type BackgroundAgentInfo, type BackgroundAgentProgress, type BackgroundAgentStatus, CLAUDE_ABSORBED_FOLLOW_UP_GRACE_MS, CLAUDE_CONTEXT_WINDOWS, CLAUDE_FOLLOW_UP_GRACE_MS, CLAUDE_INTERRUPT_GRACE_MS, CLAUDE_STRIPPED_ENV_VARS, CODEX_FORK_CONFIG, CODEX_STRIPPED_ENV_VARS, type ClaudeChannel, type ClaudeCliCapabilities, type ClaudeContextUsage, type ClaudeHooks, type ClaudeInstall, type ClaudePermissionMode, type ClaudeQuery, type ClaudeQueryFn, type ClaudeSession, type ClaudeSessionCompactOptions, type ClaudeSessionState, type ClaudeSessionSteerOptions, type ClaudeSessionTurnOptions, type ClaudeTurnOutcome, type ClaudeTurnTranslator, type ClaudeTurnTranslatorOptions, type CodexAppServerClient, type CodexAppServerCompactOptions, type CodexAppServerSession, type CodexAppServerSteerOptions, type CodexAppServerTurnOptions, type CodexConfigOverrides, type CodexInstall, type CodexJsonValue, type CodexModelDescriptor, type CodexSandboxPolicy, type CodexServerRequest, type CodexServerRequestHandler, CodexTurnError, type CommonRunOptions, type CompactionFailureInfo, type CompactionInfo, type CompactionStartInfo, type CreateAgySessionOptions, type CreateClaudeSessionOptions, type CreateCodexAppServerClientOptions, type CreateCodexAppServerSessionOptions, type CreateOpencodeSessionOptions, type ForkCodexThreadOptions, KNOWN_CONTEXT_WINDOWS, type McpElicitationRequest, type McpElicitationResponse, type McpServerStatusInfo, MissingCliError, type ModelCatalog, type ModelCatalogConfig, type ModelCatalogDeps, type ModelCatalogProvider, type ModelCatalogService, type ModelEffortOption, type ModelOption, type ModelSelection, type ModelSelectionInput, type ModelServiceTierOption, OPENCODE_INTERRUPT_GRACE_MS, OPENCODE_REPLY_QUIET_MS, OPENCODE_STRIPPED_ENV_VARS, OPENCODE_SUBAGENT_HOLD_MS, type OpencodeCompactOptions, type OpencodeInstall, type OpencodeMcpServer, type OpencodeModelDescriptor, type OpencodePermissionCallback, type OpencodePermissionMode, type OpencodeSession, type OpencodeSessionToolOptions, OpencodeTurnError, type OpencodeTurnErrorOptions, type OpencodeTurnOptions, PROVIDER_CAPABILITIES, type ProviderCapabilities, ProviderTurnError, type ProviderTurnErrorKind, type ProviderTurnErrorOptions, type ProviderUpdateApplyReason, type ProviderUpdateApplyResult, type ProviderUpdateCommandOptions, type ProviderUpdateCommandResult, type ProviderUpdateFetchOptions, type ProviderUpdateProvider, type ProviderUpdateReason, type ProviderUpdateService, type ProviderUpdateServiceConfig, type ProviderUpdateServiceDeps, type ProviderUpdateState, type ProviderUpdateStatus, type RunAgyOptions, type RunClaudeOptions, type RunCodexOptions, type RunOpencodeOptions, type RunResult, type SpawnFn, SteerRejectedError, TimeoutError, type TokenUsage, type ToolPlanItem, type ToolResultInfo, type ToolUseInfo, UnsupportedServerRequestError, collectCodexModels, contextWindowForModel, createAgySession, createClaudeSession, createClaudeSessionState, createClaudeTurnTranslator, createCodexAppServerClient, createCodexAppServerSession, createModelCatalogService, createOpencodeSession, createProviderUpdateService, deleteClaudeSession, deleteOpencodeSession, forkClaudeSession, forkCodexThread, forkOpencodeSession, parseClaudeCliHelp, runAgy, runClaude, runCodex, runOpencode };

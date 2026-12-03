@@ -1,6 +1,6 @@
 # agent-cli-runner
 
-Stream [Claude Code](https://claude.com/claude-code), [Codex app-server](https://developers.openai.com/codex/app-server) and the [Antigravity CLI](https://antigravity.google/product/antigravity-cli) (`agy`) from Node or Bun: session resume, tool events, live usage, and abort/timeout handling. Claude runs over the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) — the package's runtime dependency, along with the SDK's peers (`zod`, `@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`) — against your installed `claude` binary.
+Stream [Claude Code](https://claude.com/claude-code), [Codex app-server](https://developers.openai.com/codex/app-server) the [Antigravity CLI](https://antigravity.google/product/antigravity-cli) (`agy`) and [OpenCode](https://opencode.ai) 2.x from Node or Bun: session resume, tool events, live usage, and abort/timeout handling. Claude runs over the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) — the package's runtime dependency, along with the SDK's peers (`zod`, `@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`) — against your installed `claude` binary.
 
 Extracted from two apps that each talked to both CLIs; this package is the shared protocol layer.
 
@@ -13,14 +13,16 @@ pnpm add agent-cli-runner@github:jinglechen2287/agent-cli-runner
 bun add agent-cli-runner@github:jinglechen2287/agent-cli-runner
 ```
 
-Requires Node ≥ 18.14 (or Bun — it uses `node:child_process`, which Bun implements) and the `claude` / `codex` / `agy` binaries on `PATH` (or pass `executablePath`).
+Requires Node ≥ 18.14 (or Bun — it uses `node:child_process`, which Bun implements) and the `claude` / `codex` / `agy` / `opencode` binaries on `PATH` (or pass `executablePath`). OpenCode must be 2.x (`npm install -g @opencode/cli`).
+
+Upgrading past 0.9: the provider unions gained `"opencode"`, and `checkAll()` returns four statuses. An exhaustive switch over a provider needs an `"opencode"` case.
 
 Upgrading to 0.8: the provider unions (`AgentProvider`, `ModelCatalogProvider`, `ProviderUpdateProvider`, `BackgroundAgentInfo.provider`) gained `"agy"`, and `checkAll()` returns three statuses. An exhaustive switch over a provider needs an `"agy"` case.
 
 ## Usage
 
 ```ts
-import { runAgy, runClaude, runCodex } from "agent-cli-runner";
+import { runAgy, runClaude, runCodex, runOpencode } from "agent-cli-runner";
 
 // First turn: pre-assign a session id.
 const first = await runClaude({
@@ -58,6 +60,15 @@ const agy = await runAgy({
   appendSystemPrompt: "You are editing a running web app.",
 });
 await runAgy({ prompt: "Now blue", cwd: "/path/to/project", resumeSessionId: agy.sessionId });
+
+// OpenCode 2.x runs over its ACP server (`opencode acp`).
+const opencode = await runOpencode({
+  prompt: "Make the button round",
+  cwd: "/path/to/project",
+  model: "anthropic/claude-sonnet-5",
+  permissionMode: "acceptEdits",
+});
+await runOpencode({ prompt: "Now blue", cwd: "/path/to/project", resumeSessionId: opencode.sessionId });
 ```
 
 Both functions resolve to a `RunResult`:
@@ -76,10 +87,10 @@ interface RunResult {
 | Option | Meaning |
 | --- | --- |
 | `prompt`, `cwd` | Required. Prompts never appear in argv: Claude uses the Agent SDK's stream-json input, isolated Codex uses stdin, and regular Codex turns use app-server JSON-RPC. |
-| `executablePath` | Binary path; defaults to `"claude"` / `"codex"` / `"agy"` on `PATH`. |
-| `signal` | `AbortSignal`; Claude and regular Codex interrupt the turn (a Claude session then closes; if the interrupt goes unanswered for 5 s, shutdown starts anyway, sending the process tree SIGTERM and then SIGKILL after a further 2 s), while isolated Codex terminates its process tree. agy sends `session/cancel` and waits up to 15 s for the prompt to answer; the session stays usable when it does, and closes when it doesn't. Rejects with `AbortError`. |
+| `executablePath` | Binary path; defaults to `"claude"` / `"codex"` / `"agy"` / `"opencode"` on `PATH`. |
+| `signal` | `AbortSignal`; Claude and regular Codex interrupt the turn (a Claude session then closes; if the interrupt goes unanswered for 5 s, shutdown starts anyway, sending the process tree SIGTERM and then SIGKILL after a further 2 s), while isolated Codex terminates its process tree. agy and OpenCode send `session/cancel` and wait up to 15 s for the prompt to answer; the session stays usable when it does, and closes when it doesn't. Rejects with `AbortError`. |
 | `timeoutMs` | Optional wall-clock limit using the provider-appropriate interruption path; rejects `TimeoutError`. No timeout by default. |
-| `env` | Base child environment (default `process.env`). Nesting-guard variables (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ACCESS_TOKEN` for Claude; `CODEX_THREAD_ID` for Codex; `ANTIGRAVITY_CONVERSATION_ID` for agy) are always stripped. |
+| `env` | Base child environment (default `process.env`). Nesting-guard variables (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ACCESS_TOKEN` for Claude; `CODEX_THREAD_ID` for Codex; `ANTIGRAVITY_CONVERSATION_ID` for agy; `OPENCODE`, `OPENCODE_CLIENT`, `OPENCODE_SESSION_ID` and `OPENCODE_TERMINAL` for OpenCode) are always stripped. |
 | `spawnFn` | Injectable spawn primitive for tests. |
 | `onSessionId`, `onAssistantText`, `onToolUse`, `onToolResult`, `onBackgroundAgentUpdate`, `onUsage`, `onCompaction`, `onCompactionStart`, `onCompactionFailed`, `onStderr` | Streaming callbacks. Tool uses and results share a provider call ID. A Claude tool result also carries the tool's structured output as `structured` (the CLI's `tool_use_result`, opaque and keyed by the tool's name — `EnterWorktree`'s has the `worktreePath` it moved to), and a subagent's tool use and result name the call that started it as `parentToolCallId`. Codex app-server items are mapped to shared names (`commandExecution` → `Bash`, `fileChange` → `Edit`, web page operations → `WebFetch`) and plan notifications become normalized `TodoWrite` snapshots. Background subagents emit replace-in-place snapshots keyed by child thread id; their tool events stay in the parent stream, but their prose is excluded from `onAssistantText` (matching the delta stream). Usage snapshots describe the latest request's context occupancy, never cumulative turn totals; isolated Codex runs report the `codex exec` turn summary, which coincides with occupancy on their single-request metadata turns. The compaction callbacks are described under [Compaction](#compaction). |
 | `onAssistantTextDelta` | Assistant prose as the model produces it. Claude always streams partial messages and only forwards them when this is supplied; for Codex, supplying it subscribes to `item/agentMessage/delta`. Fragments exclude extended thinking, streamed tool input, and background-subagent prose, and concatenate to the next `onAssistantText` message — treat them as scratch state that the completed message supersedes. Not emitted by isolated Codex runs. |
@@ -97,7 +108,7 @@ const updates = createProviderUpdateService({
 });
 
 const claude = await updates.check("claude");
-const all = await updates.checkAll(); // Claude, Codex and agy concurrently
+const all = await updates.checkAll(); // Claude, Codex, agy and OpenCode concurrently
 ```
 
 Every check reports `current`, `update_available`, `not_installed`, or `unknown`, together with the installed/latest versions and a stable reason when detection is unavailable. Expected command, parsing, and network failures are returned as status data rather than thrown.
@@ -114,6 +125,9 @@ Each CLI is checked and updated the way its install expects:
 | Codex, any other install | `codex doctor --json` | its `updates.status` `latest version` | `codex update`, which runs npm, bun, pnpm or its standalone installer itself |
 | agy, official installer | real path is `~/.local/bin/agy` | agy's auto-updater manifest (`antigravity-cli-auto-updater-…run.app/manifests/<platform>.json`) | `agy update` |
 | agy, Homebrew | real path under `<prefix>/Caskroom/antigravity-cli` | `formulae.brew.sh/api/cask/antigravity-cli.json` | `<prefix>/bin/brew upgrade --cask antigravity-cli` |
+| OpenCode, npm, pnpm, bun or yarn global | real path under a manager's global folder (`lib/node_modules`, `npm/node_modules`, `.bun/install/global`, `pnpm/global`, `yarn/global`); on Windows, the package beside an npm shim or in bun's global folder. A project's own `node_modules` is not vouched for, unless it sits under a folder named `lib` | `registry.npmjs.org/@opencode/cli`: the `latest` tag while it is 2.x, else the newest stable 2.x | `opencode upgrade <that version> --method <manager>`, then `opencode --version` to confirm. An install already at or past that version is left alone |
+| OpenCode, curl installer | real path is `~/.opencode/bin/opencode` | as above | `opencode upgrade <that version> --method curl`, then `opencode --version` |
+| OpenCode, Homebrew | real path under `<prefix>/Cellar/opencode` | `formulae.brew.sh/api/formula/opencode.json` (`versions.stable`), while it is 2.x | `<prefix>/bin/brew upgrade opencode` with `HOMEBREW_NO_AUTO_UPDATE=1`, refused unless `brew info` says it would install 2.x, then `opencode --version` to confirm |
 
 The channel for native and npm installs is the `Auto-update channel` doctor reports; a Homebrew install's channel comes from its cask. Claude's own detection calls a bun, pnpm or yarn global install `npm-global`, and `claude update` would then run npm and leave that copy alone, so the real path is checked first. Builds whose doctor has no `Running:` line fall back to its `Config install method`. When doctor can't be read and the path says nothing, the check returns `unknown` with `check_failed`, and `apply` refuses with `install_method_unknown`, or reports doctor's own failure when doctor could not run at all.
 
@@ -122,6 +136,8 @@ Codex reads the latest version from `codex doctor --json` and accepts its JSON e
 A Homebrew install of Claude, Codex or agy reads its latest version from Homebrew's cask API, the one brew itself reads, so it is never offered a release the cask hasn't picked up yet. agy's manifest is accepted only when it points at Google's release bucket. An agy anywhere other than `~/.local/bin/agy` or the antigravity-cli cask is checked as `unknown` with `unsupported_installation`, and `apply` refuses it with `install_method_unknown`.
 
 Checks use five-second command and network timeouts (thirty seconds for `codex doctor --json`, which checks the whole installation, network and database included; ten for agy's manifest) and strip the same provider nesting-guard environment variables as agent runs. They never invoke `claude update`, `codex update`, `agy update`, or an installer, and they do not cache results. `codex doctor --json` may itself query npm (`npm root -g`) on an npm install.
+
+Only OpenCode 2.x is checked or updated. OpenCode 1.x (`opencode-ai`) and an OpenCode installed any other way are `unknown` with `unsupported_installation`; `apply` refuses 1.x with `unsupported_installation` and an unknown install with `install_method_unknown`. The upgrade is pinned to an exact 2.x version, so it never moves to another major, which would convert OpenCode's database again.
 
 `apply` runs installers with a ten-minute timeout. Brew runs from one service go one at a time, since two `brew upgrade` runs at once contend for brew's lock. Each cask is upgraded with the brew of the prefix it is installed under, not whichever brew comes first on `PATH`.
 
@@ -188,24 +204,53 @@ Options: `model`, `effort`, `mode`, `appendSystemPrompt`, `mcpServers`, `resumeS
 
 Not supported for agy: forks (`forkSessionId`, lasting forks) and deleting a session, which agy offers only in its TUI; per-session `tools`, `allowedTools`, `disallowedTools`, `settings`, `settingSources` and `hooks`, since `agy acp` takes no `--settings` (use `mode`, `onPermissionRequest` and agy's own settings.json rules); `onMcpStatus` and `onMcpElicitation`; `newSessionId`; `serviceTier`, `sandboxPolicy` and `turnCwd`; reasoning text.
 
+### OpenCode-specific
+
+OpenCode runs over `opencode acp`, its [Agent Client Protocol](https://agentclientprotocol.com) server, one process per session. Each `opencode acp` starts its own private OpenCode server, so stopping the session's process tree stops all of its work, and several sessions can share OpenCode's database. `runOpencode` opens a session, runs one turn and closes it; `createOpencodeSession` keeps the process up between turns, with `runTurn`, `steer`, `compact`, `onClose` and `close` like the other sessions. Only OpenCode 2.x is supported (tested on 2.4.4); any other version rejects with `OpencodeTurnError` code `unsupported_version`.
+
+Options: `model` (as `provider/model`), `effort`, `mode`, `permissionMode`, `config`, `appendSystemPrompt`, `mcpServers` (stdio and http), `resumeSessionId`, `forkSessionId`, `isolated`, `ephemeral`, and on a session `interruptGraceMs`, `replyQuietMs`, `subagentHoldMs` and `onDiagnostic`. A turn can also pass `model`, `effort`, `mode`, `imagePaths` and `onPermissionRequest`.
+
+- **Permissions.** OpenCode reads its config once at startup, so `permissionMode` is fixed for a session's life, as Claude's is. The runner writes the mode's rules into the child's `OPENCODE_CONFIG_CONTENT`, merged on top of any the host's environment already holds. It reads that content as JSONC, as OpenCode does, and rejects content it can't read with code `invalid_config`.
+
+  | `permissionMode` | What OpenCode gets |
+  | --- | --- |
+  | unset | Nothing: OpenCode's own config decides. With none, shell commands and file writes run without asking. |
+  | `manual` | Ask for every action, except reads, globs, greps, skills and questions; ask for paths outside the project and for `.env` reads. |
+  | `acceptEdits` | `manual`, plus edits allowed. |
+  | `plan` | OpenCode's `plan` mode, and policies that deny every tool but reads, globs, greps, web fetches and searches, skills, questions, subagents and outside folders. Shell is denied, since OpenCode has no OS sandbox. |
+  | `bypassPermissions` | Every action allowed, and every request answered "allow once". |
+
+  `manual` and `acceptEdits` are permission rules, which the user's own OpenCode agent rules can still override. `plan` is enforced by policies, which only deny and apply after every rule and saved approval. A `plan` session also starts OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG=1` and `OPENCODE_CONFIG_PROJECT_DISABLE=1`, because a project's `opencode.json` policy can otherwise lift the deny. OpenCode reads both names, so the runner sets both. Such a session ignores the project's models, MCP servers and agents. OpenCode also applies the policies of a file named in `OPENCODE_CONFIG` after `OPENCODE_CONFIG_CONTENT`, so a `plan` session reads that file itself, merges it under the mode's policies, and starts OpenCode without the variable. A file it can't read rejects with code `invalid_config`. `config` takes raw OpenCode config, merged after the mode's: its `permissions` and `policies` lists are appended to the mode's, so a host can allow writes under one folder (`{ action: "edit", resource: "frames/*", effect: "allow" }`) or lift a `plan` deny inside its own sandbox (`policies: [{ action: "tool.use", resource: "shell:*", effect: "allow" }]`). A turn's `onPermissionRequest` answers OpenCode's requests with an option id (`once`, `always`, `reject`) or `"cancel"`. Without a callback the runner picks `reject`. OpenCode stops the whole turn when a request is rejected; the runner resolves that turn with what it said so far rather than rejecting it. `always` saves a lasting, project-wide approval in OpenCode; policies still override it. OpenCode's `question` tool is not shown to the host: the runner does not declare that it can show forms, so OpenCode tells the model to ask in its reply.
+- **Model, effort, mode.** These are OpenCode's config options, found by category. A turn's own value applies to that turn only: OpenCode saves settings with the session, so the runner puts the session's own back as the turn ends, and `close()` waits for that, so a resume starts from them. The model is set before its effort, since each model has its own efforts (OpenCode's variants). A session's effort that the turn's model lacks is skipped; a turn's own unlisted effort rejects with code `effort_unavailable`, and an unlisted model or mode with `model_unavailable` or `mode_unavailable`, after the settings already changed are put back. A settings request that times out, a restore OpenCode refuses, or a failed rollback closes the session. `model: "default"` is the model OpenCode opened the session with.
+- **Tools.** OpenCode announces a call before it has its arguments, so `onToolUse` fires once they arrive. A result's `content` is what OpenCode shows for the call, and `structured` its raw output. A shell command OpenCode leaves running in the background ends the turn as usual and then closes the session, as a Claude session does: OpenCode would otherwise reply again by itself when the command exits. The command stops with the process.
+- **Steering.** `steer` sends `_session/steering` while the prompt runs. It resolves once OpenCode takes the text and rejects with `SteerRejectedError` otherwise.
+- **Subagents.** The runner asks for `opencode/session/child_update` notifications. A subagent becomes a background agent keyed by its child session id, and its tool calls name the `subagent` call that started it as `parentToolCallId`; its prose is left out. OpenCode answers the prompt while a subagent still runs, and replies again by itself, with no end marker, once it finishes. So a turn whose subagents are still running stays open past `end_turn` and takes that reply as its text. A subagent its call named counts as running before it reports in. After the last subagent ends, the turn waits up to 60 s for the reply to start. It then ends `replyQuietMs` (default 3 s) after the reply's last update with no tool call open, and in any case `subagentHoldMs` (default 10 min) after `end_turn`. When two subagents start at once, the runner holds back a subagent's tool events until it knows which call started it. Such a turn then closes its session, firing `onClose`, so a late reply can't reach the next turn: resume the session for the next one. Output OpenCode sends with no turn open closes the session the same way.
+- **Forks.** `forkSessionId` opens a throwaway copy, read-only under the side-fork policies (`plan`'s, without subagents, whatever `config` says), and deletes it on close. OpenCode copies a turn that is still running, unfinished tool call included, which the copy runs again on its first turn: the policies keep that to reads. `forkOpencodeSession` and `deleteOpencodeSession` are under [Lasting forks](#lasting-forks).
+- **Isolated and ephemeral.** `isolated: true` runs in a fresh temp folder with every tool, MCP server and plugin denied by policy and project config off, fails the run on any tool call, and deletes the session and the folder afterwards. It takes no `permissionMode`, `mode`, `mcpServers` or `config`. `ephemeral: true` runs a full session in `cwd` and deletes it on close. Both need an OpenCode that can delete sessions. The runner deletes such a session on `close()`, and on a failed open, through a fresh `opencode acp` for any its own process could not reach; a failure goes to `onDiagnostic` and never throws. A session whose creation reply was lost can't be deleted.
+- **Errors.** A JSON-RPC error on a prompt rejects with `OpencodeTurnError`, with the turn's prose so far as `text`. The upstream HTTP status OpenCode puts in the error's data decides the kind, then the message: `usage_limit` (retryable, with `resetAt` when OpenCode says how long to wait) for 429s, rate limits and quotas, such as the free models' `provider.free-limit`; `auth_required` for 401, 403 and sign-in errors; otherwise `provider_error`. A stop reason other than `end_turn` rejects with the error's `stopReason`.
+- **Usage.** Each `usage_update` reports the latest request's context occupancy and the window, and the turn's result keeps that snapshot. Its input and output counts are 0, because the prompt's answer totals every request in the turn. A turn with no `usage_update` reports those totals, with `contextTokens` as input plus cached input.
+- **Models.** The catalog lists OpenCode's models from a throwaway session in `cwd`, which is deleted afterwards. A model OpenCode refuses to switch to is listed without efforts; a timeout fails the list. An empty list falls back to `opencodeModel`, and without one is an error.
+
+Not supported for OpenCode: `onMcpStatus` and `onMcpElicitation`; compaction focus text (OpenCode's `/compact` takes none); per-session `tools`, `hooks`, `settings`, `serviceTier`, `sandboxPolicy` and `turnCwd`; reasoning text.
+
 ### Provider capabilities
 
 `PROVIDER_CAPABILITIES` states what this library can do with each CLI, so a host can branch on a feature instead of a provider name:
 
-| Capability | claude | codex | agy |
-| --- | --- | --- | --- |
-| `serviceTiers` | no | yes | no |
-| `compactionFocus` | yes | no | yes |
-| `sideFork` | yes | yes | no |
-| `lastingFork` | yes | yes | no |
-| `deleteSession` | yes | no | no |
-| `mcpStatus` | yes | yes | no |
-| `mcpElicitation` | yes | yes | no |
-| `toolHooks` | yes | no | no |
-| `permissionCallback` | no | no | yes |
-| `readOnlyTurns` | yes | yes | no |
-| `images` | no | yes | yes |
-| `failedTurn` | `resolves` | `rejects` | `rejects` |
+| Capability | claude | codex | agy | opencode |
+| --- | --- | --- | --- | --- |
+| `serviceTiers` | no | yes | no | no |
+| `compactionFocus` | yes | no | yes | no |
+| `sideFork` | yes | yes | no | yes |
+| `lastingFork` | yes | yes | no | yes |
+| `deleteSession` | yes | no | no | yes |
+| `mcpStatus` | yes | yes | no | no |
+| `mcpElicitation` | yes | yes | no | no |
+| `toolHooks` | yes | no | no | no |
+| `permissionCallback` | no | no | yes | yes |
+| `readOnlyTurns` | yes | yes | no | yes |
+| `images` | no | yes | yes | yes |
+| `failedTurn` | `resolves` | `rejects` | `rejects` | `rejects` |
 
 ### MCP servers
 
@@ -241,9 +286,11 @@ await codexSession.compact({ onUsage, onCompaction });
 
 `AgySession.compact` sends agy's `/compact`, with the optional `instructions` after it, when agy lists that command. agy sends no compaction event, so `onCompactionStart` fires as the `/compact` prompt is sent, and `onCompaction` when the next usage update shows a smaller context.
 
+`OpencodeSession.compact` sends OpenCode's `/compact` when OpenCode lists that command. OpenCode lists its commands just after a session opens, so `compact()` waits up to 5 s for the list. It takes no instructions. OpenCode's `compaction_update` fires `onCompactionStart`, then `onCompaction` or `onCompactionFailed`, for a requested compaction and for one OpenCode starts on its own. A requested compaction that fails, such as one on an empty session, rejects with code `compaction_failed`.
+
 In every case the result's `text` is empty, and the compaction can't be steered. `onCompaction` receives `{ trigger, preTokens?, postTokens? }` for a requested compaction and for one the CLI starts on its own mid-turn. After an automatic Claude compaction, a turn reports no size until a later request in it measures one.
 
-`onCompactionStart` receives `{ trigger }` when the CLI begins compacting, so a host can show the work before it ends. `trigger` is `manual` for a `compact()` turn and `auto` otherwise. Claude Code reports the start as a `status` line with `status: "compacting"`, and Codex as `item/started` for a `contextCompaction` item. For agy the start is the `compact()` prompt going out, so it fires only for `manual` compactions. Each attempt ends in one of three ways. `onCompaction` fires when it succeeds. `onCompactionFailed` receives `{ trigger, error? }` when Claude Code closes it without compacting: with `compact_result: "failed"`, or with no result at all, as when a PreCompact hook blocks it. The turn may go on after that. Claude Code closes an attempt before it writes the boundary, so a success arrives as `onCompaction` just after. Codex reports no failed compaction of its own, so a Codex attempt that fails ends when its turn settles, with the turn's error, and so does an agy attempt. A host that tracks an open attempt should close it when the turn settles too. Subagents' compactions are ignored.
+`onCompactionStart` receives `{ trigger }` when the CLI begins compacting, so a host can show the work before it ends. `trigger` is `manual` for a `compact()` turn and `auto` otherwise. Claude Code reports the start as a `status` line with `status: "compacting"`, and Codex as `item/started` for a `contextCompaction` item. For agy the start is the `compact()` prompt going out, so it fires only for `manual` compactions. Each attempt ends in one of three ways. `onCompaction` fires when it succeeds. `onCompactionFailed` receives `{ trigger, error? }` when OpenCode reports a failed compaction, or when Claude Code closes it without compacting: with `compact_result: "failed"`, or with no result at all, as when a PreCompact hook blocks it. The turn may go on after that. Claude Code closes an attempt before it writes the boundary, so a success arrives as `onCompaction` just after. Codex reports no failed compaction of its own, so a Codex attempt that fails ends when its turn settles, with the turn's error, and so does an agy attempt. A host that tracks an open attempt should close it when the turn settles too. Subagents' compactions are ignored.
 
 ### Lasting forks
 
@@ -254,7 +301,7 @@ const claudeCopy = await forkClaudeSession(sessionId, { cwd });
 const codexCopy = await forkCodexThread({ threadId, cwd, executablePath, timeoutMs, signal });
 ```
 
-Each answers the copy's id, which `resumeSessionId` then continues; later turns on the original and the copy don't see each other. `forkClaudeSession` copies the session file under new ids with the SDK's `forkSession`, reading and writing where the CLI keeps sessions for `cwd` (under this process's `CLAUDE_CONFIG_DIR`, or the default). `deleteClaudeSession(sessionId, { cwd })` deletes one, such as a copy nothing took up. `forkCodexThread` starts a one-shot app-server, sends `thread/fork` with `ephemeral: false`, and closes the app-server however the fork ends. `timeoutMs` (default 60 s) bounds the whole fork; an abort rejects with `AbortError`. Codex has no call that deletes a thread.
+Each answers the copy's id, which `resumeSessionId` then continues; later turns on the original and the copy don't see each other. `forkClaudeSession` copies the session file under new ids with the SDK's `forkSession`, reading and writing where the CLI keeps sessions for `cwd` (under this process's `CLAUDE_CONFIG_DIR`, or the default). `deleteClaudeSession(sessionId, { cwd })` deletes one, such as a copy nothing took up. `forkCodexThread` starts a one-shot app-server, sends `thread/fork` with `ephemeral: false`, and closes the app-server however the fork ends. `timeoutMs` (default 60 s) bounds the whole fork; an abort rejects with `AbortError`. Codex has no call that deletes a thread. `forkOpencodeSession(sessionId, { cwd })` sends `session/fork` through a short-lived `opencode acp` and closes the copy, and `deleteOpencodeSession(sessionId, { cwd })` deletes a session. Fork only an idle session: OpenCode copies a running turn, and the copy runs its unfinished tool call again. Both refuse a session open in this process with a turn running, with code `session_busy`, and hold it against new turns until they finish. An abort closes their process and rejects with `AbortError`, though a change OpenCode already made stays made.
 
 ### Errors
 
@@ -264,6 +311,7 @@ Each answers the copy's id, which `resumeSessionId` then continues; later turns 
 
 - `CodexTurnError`: fatal Codex turn notifications, `kind: "provider_error"`. Isolated exec failures also carry `.exitCode`.
 - `AgyTurnError`: a failed agy turn or a request the session refused, with `stopReason`, `broken` and the turn's last `text`.
+- `OpencodeTurnError`: a failed OpenCode turn or a request the session refused, with `stopReason` and the turn's last `text`.
 - `AgyAuthError`: agy needs the user to sign in, `kind: "auth_required"`, with the sign-in `url` when agy printed one, which only agy before 1.5.20 does.
 
 A failed Claude turn does not reject: it resolves with `exitCode: 1`, as `PROVIDER_CAPABILITIES.claude.failedTurn` states.
@@ -276,6 +324,7 @@ pnpm test        # vitest
 pnpm typecheck
 pnpm build       # tsup → dist/ (commit the result), then checks the bundle kept node:sqlite
 AGY_LIVE=1 node scripts/agy-live-smoke.mjs  # opt-in smoke test against the installed agy
+OPENCODE_LIVE=1 node scripts/opencode-live-smoke.mjs  # opt-in smoke test against OpenCode 2.x, in temp data folders
 ```
 
 ## License
