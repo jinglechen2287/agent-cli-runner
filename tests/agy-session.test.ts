@@ -991,6 +991,31 @@ describe("turn outcomes from agy's step log", () => {
     await expect(cleanSession.runTurn({ prompt: "show log" })).resolves.toMatchObject({ exitCode: 0 });
     await cleanSession.close();
 
+    // A recovered SQLite read error earlier in the turn must not override a clean step 15 ending.
+    const dirRecovered = home();
+    makeConversationDb(dirRecovered);
+    let idxAttempts = 0;
+    const agyRecovered = setup({
+      onPrompt(message, fake) {
+        fake.update({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Quoted warning:\n⚠ Individual quota reached. Resets in 2h46m19s." },
+        });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const recoveredReader: AgyStepReader = {
+      lastIndex() {
+        idxAttempts += 1;
+        return idxAttempts === 1 ? undefined : 10;
+      },
+      lastStepAfter: () => ({ index: 12, type: 15, payload: null, reachedModel: true }),
+    };
+    const recoveredSession = await open(agyRecovered, { env: { HOME: dirRecovered }, stepReader: recoveredReader, outcomePollDelaysMs: [0, 0] });
+    await expect(recoveredSession.runTurn({ prompt: "show log" })).resolves.toMatchObject({ exitCode: 0 });
+    expect(idxAttempts).toBe(2);
+    await recoveredSession.close();
+
     const agySys = setup({
       onPrompt(message, fake) {
         fake.update({

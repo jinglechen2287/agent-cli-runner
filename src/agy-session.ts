@@ -862,6 +862,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       const index = stepReader.lastIndex(path);
       if (index !== undefined) {
         target.stepIndex = index;
+        target.stepReadError = false;
         return true;
       }
     }
@@ -906,11 +907,13 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
     if (target.done.settled || target.cancelRequested) return undefined;
     // Only use the streamed warning-line fallback when SQLite step reading is
-    // enabled (`steps-db`) AND corroborated by either a SQLite read error or an
-    // incomplete non-planner step (e.g. tool call 132 or system step 101) — never
-    // on assistant text alone when no step log or error corroborated it.
+    // enabled (`steps-db`), did NOT confirm a clean planner response (step 15),
+    // AND is corroborated by either a SQLite read error or an incomplete
+    // non-planner step (e.g. tool call 132 or system step 101).
+    const confirmedClean = step?.type === AGY_PLANNER_RESPONSE_STEP_TYPE;
     const corroboratedIncomplete = stepReader !== undefined
-      && (target.stepReadError || (step !== undefined && step.type !== AGY_PLANNER_RESPONSE_STEP_TYPE));
+      && !confirmedClean
+      && (target.stepReadError || step !== undefined);
     const outcome = classifyAgyTurnOutcome(
       stopReason,
       step,

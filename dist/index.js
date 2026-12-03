@@ -3576,6 +3576,7 @@ async function openSession(context) {
       const index = stepReader.lastIndex(path);
       if (index !== void 0) {
         target.stepIndex = index;
+        target.stepReadError = false;
         return true;
       }
     }
@@ -3616,7 +3617,8 @@ ${prompt}` : prompt
       }
     }
     if (target.done.settled || target.cancelRequested) return void 0;
-    const corroboratedIncomplete = stepReader !== void 0 && (target.stepReadError || step !== void 0 && step.type !== AGY_PLANNER_RESPONSE_STEP_TYPE);
+    const confirmedClean = step?.type === AGY_PLANNER_RESPONSE_STEP_TYPE;
+    const corroboratedIncomplete = stepReader !== void 0 && !confirmedClean && (target.stepReadError || step !== void 0);
     const outcome = classifyAgyTurnOutcome(
       stopReason,
       step,
