@@ -348,7 +348,9 @@ interface Run {
   interruption?: Error;
   usage?: TokenUsage;
   usedBefore?: number;
-  compactionReported: boolean;
+  /** What agy said of the compaction this /compact run asked for, or the
+   * run's end decided when agy said nothing. */
+  compaction?: "completed" | "failed";
   stepIndex?: number;
   /** Set once this turn has automatically retried a transient post-model 404. */
   outcomeResumed: boolean;
@@ -356,6 +358,8 @@ interface Run {
   checkingOutcome: boolean;
   /** True if reading agy's SQLite step log threw an error during this run. */
   stepReadError: boolean;
+  /** The step log's last outcome check found the model answering cleanly. */
+  cleanStep?: boolean;
   /** Fires when the run ends, telling permission callbacks to stop. */
   ended: AbortController;
   steers: Array<Deferred<void>>;
@@ -487,7 +491,14 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   /** Subagents that ended in a finished run: their entries are dropped, the
    * ids kept so a late update cannot start them again. */
   const endedAgents = new Set<string>();
+  /** The context size agy last measured, or undefined once a compaction has
+   * replaced the history it counted and agy has measured nothing since. */
   let lastUsage: TokenUsage | undefined;
+  /** A compaction replaced the history and agy has measured nothing since:
+   * a run reports no usage then, since a snapshot without a size would say
+   * the context is empty. Before agy's first measurement it is not unknown
+   * in this sense, and a run's response counts still come through. */
+  let sizeUnknown = false;
   let run: Run | undefined;
   /** After our cancel, agy's trailing output up to the next prompt is dropped. */
   let quietUntilPrompt = false;
@@ -644,7 +655,10 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   };
 
   const result = (target: Run): RunResult => {
-    const usage = agyFinalUsage(target.usage ?? lastUsage, target.lastResponse?.usage, currentModel());
+    // A /compact run's own reading counts only if settleSuccess kept it.
+    const measured = target.kind === "compact" ? target.usage : target.usage ?? lastUsage;
+    const unknown = !measured && (target.kind === "compact" || sizeUnknown);
+    const usage = unknown ? undefined : agyFinalUsage(measured, target.lastResponse?.usage, currentModel());
     return {
       text: target.kind === "compact" ? "" : target.lastMessage,
       exitCode: 0,
@@ -723,15 +737,37 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       finish(target, { error: new AgyTurnError("The isolated agy run changed its workspace", { code: "workspace_modified" }) });
       return;
     }
+    // Ended (timed out, stopped) while the workspace was being checked.
+    if (target.done.settled) return;
     if (target.kind === "compact") {
-      const after = (target.usage ?? lastUsage)?.contextTokens;
-      if (!target.compactionReported && target.usedBefore !== undefined && after !== undefined && after < target.usedBefore) {
-        target.compactionReported = true;
-        safeCallback(() => target.callbacks.onCompaction?.({
-          trigger: "manual",
-          preTokens: target.usedBefore!,
-          postTokens: after,
-        }));
+      // agy 1.5 sends no compaction event, and the size it reports during
+      // /compact still counts the history the summary replaced. Unless agy
+      // says otherwise, the run finishing is the compaction finishing, and a
+      // reading counts only if agy took it after saying it compacted or it
+      // shows the drop. The next prompt measures the new history. A quota
+      // warning in place of a summary leaves the history, and its size, as
+      // they were. Unless the step log shows the model answering cleanly
+      // (and the text only quotes a warning), the warning says it.
+      const said = target.compaction;
+      // Without that, text can't tell a quoted warning from a summary the
+      // quota cut off, and keeping the old size is the safer mistake.
+      const refused = !target.cleanStep && hasAgyWarningBanner(target.promptLastMessage);
+      const compacted = said === "completed" || (said === undefined && !refused);
+      const before = target.usedBefore;
+      const after = target.usage?.contextTokens;
+      const dropped = before !== undefined && after !== undefined && after < before;
+      if (!compacted || (said !== "completed" && !dropped)) delete target.usage;
+      if (compacted) {
+        lastUsage = target.usage;
+        sizeUnknown = !target.usage;
+        if (said === undefined) {
+          target.compaction = "completed";
+          safeCallback(() => target.callbacks.onCompaction?.({
+            trigger: "manual",
+            ...(before !== undefined ? { preTokens: before } : {}),
+            ...(dropped ? { postTokens: after } : {}),
+          }));
+        }
       }
     }
     finish(target, { result: result(target) });
@@ -913,6 +949,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     // AND is corroborated by either a SQLite read error or an incomplete
     // non-planner step (e.g. tool call 132 or system step 101).
     const confirmedClean = step?.type === AGY_PLANNER_RESPONSE_STEP_TYPE;
+    target.cleanStep = confirmedClean;
     const corroboratedIncomplete = stepReader !== undefined
       && !confirmedClean
       && (target.stepReadError || step !== undefined);
@@ -1239,10 +1276,18 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         return;
       }
       case "usage_update": {
-        lastUsage = agyUsage(update, currentModel());
+        const usage = agyUsage(update, currentModel());
+        // Held until the /compact run ends, which decides whether it counts,
+        // unless agy has already said the compaction completed.
+        if (target?.kind === "compact" && target.compaction !== "completed") {
+          target.usage = usage;
+          if (target.answered) flush(target);
+          return;
+        }
+        lastUsage = usage;
+        sizeUnknown = false;
         if (!target) return;
-        target.usage = lastUsage;
-        const usage = lastUsage;
+        target.usage = usage;
         // A reply agy sends by itself ends at its usage update: its text is
         // one message, whatever the quiet time then decides about the run.
         if (target.answered || target.kind === "continuation") flush(target);
@@ -1250,8 +1295,22 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         return;
       }
       case "compaction_update": {
-        if (!target || update.status !== "completed" || target.compactionReported) return;
-        if (target.kind === "compact") target.compactionReported = true;
+        const status = update.status;
+        if (target?.kind === "compact" && (status === "failed" || status === "cancelled")) {
+          target.compaction ??= "failed";
+          return;
+        }
+        if (status !== "completed") return;
+        // A /compact compacts once: a second word of it measured nothing new.
+        if (target?.kind === "compact") {
+          if (target.compaction === "completed") return;
+          target.compaction = "completed";
+        }
+        // What agy measured before counts the history just replaced.
+        lastUsage = undefined;
+        sizeUnknown = true;
+        if (!target) return;
+        delete target.usage;
         safeCallback(() => target.callbacks.onCompaction?.({ trigger: target.kind === "compact" ? "manual" : "auto" }));
         return;
       }
@@ -1471,7 +1530,6 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       replyOpen: false,
       repliedSinceAnswer: false,
       cancelRequested: false,
-      compactionReported: false,
       outcomeResumed: false,
       checkingOutcome: false,
       stepReadError: false,

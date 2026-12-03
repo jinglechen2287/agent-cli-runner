@@ -1878,6 +1878,348 @@ describe("compaction", () => {
     await session.close();
   });
 
+  // agy 1.5 sends no compaction event, and its one size reading in a /compact
+  // run still counts the history the summary replaced: 298,437 before, 298,747
+  // during, 38,759 on the next prompt in a real session.
+  it("finishes a /compact whose only reading counts the replaced history, and reports no size for it", async () => {
+    let used: number | undefined = 298_437;
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (text.startsWith("/compact")) used = 298_747;
+        else if (text === "after") used = undefined;
+        else if (text === "measured") used = 38_759;
+        if (used === undefined) {
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+          return;
+        }
+        answer("ok", used)(message, fake);
+      },
+    });
+    const session = await open(agy);
+    await session.runTurn({ prompt: "warm up" });
+    const events: string[] = [];
+    const result = await session.compact({
+      onUsage: (usage) => events.push(`usage:${usage.contextTokens}`),
+      onCompaction: (info) => events.push(`done:${JSON.stringify(info)}`),
+    });
+    expect(events).toEqual([`done:${JSON.stringify({ trigger: "manual", preTokens: 298_437 })}`]);
+    expect(result.usage).toBeUndefined();
+
+    // Nothing measured since: no size, rather than the one the summary replaced.
+    const next: number[] = [];
+    const unmeasured = await session.runTurn({ prompt: "after", onUsage: (usage) => next.push(usage.contextTokens) });
+    expect(unmeasured.usage).toBeUndefined();
+    expect(next).toEqual([]);
+
+    const measured = await session.runTurn({ prompt: "measured" });
+    expect(measured.usage?.contextTokens).toBe(38_759);
+    await session.close();
+  });
+
+  it("keeps the size from before a /compact that fails", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (text.startsWith("/compact")) {
+          fake.update({ sessionUpdate: "usage_update", used: 2_000, size: 1_048_576 });
+          fake.respond(message.id, { stopReason: "cancelled" });
+          return;
+        }
+        if (text === "after") {
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+          return;
+        }
+        answer("ok", 1_500)(message, fake);
+      },
+    });
+    const session = await open(agy);
+    await session.runTurn({ prompt: "warm up" });
+    await expect(session.compact({})).rejects.toBeInstanceOf(Error);
+    const after = await session.runTurn({ prompt: "after" });
+    expect(after.usage?.contextTokens).toBe(1_500);
+    await session.close();
+  });
+
+  it("keeps a /compact's reading taken after agy says the compaction completed", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "compaction_update", status: "completed" });
+        fake.update({ sessionUpdate: "usage_update", used: 400, size: 1_000 });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    // Resumed: nothing measured before the /compact to compare with.
+    const session = await open(agy);
+    await vi.waitFor(() => expect(methods(agy)).toContain("session/new"));
+    await tick();
+    const sizes: number[] = [];
+    const result = await session.compact({ onUsage: (usage) => sizes.push(usage.contextTokens) });
+    expect(result.usage?.contextTokens).toBe(400);
+    expect(sizes.at(-1)).toBe(400);
+    await session.close();
+  });
+
+  it("reports no compaction when agy turns /compact away with a quota warning", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (text === "warm up") {
+          answer("ok", 1_500)(message, fake);
+          return;
+        }
+        if (text.startsWith("/compact")) {
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h46m19s.\n" } });
+          fake.update({ sessionUpdate: "usage_update", used: 1_600, size: 1_048_576 });
+        } else {
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+        }
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy);
+    await session.runTurn({ prompt: "warm up" });
+    const compactions: unknown[] = [];
+    await session.compact({ onCompaction: (info) => compactions.push(info) }).catch(() => {});
+    expect(compactions).toEqual([]);
+    // The history is as it was, and so is its size.
+    const turn = await session.runTurn({ prompt: "next" });
+    expect(turn.usage?.contextTokens).toBe(1_500);
+    await session.close();
+  });
+
+  it("reports no compaction, and keeps the old size, when agy says the compaction failed", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (text === "warm up") {
+          answer("ok", 1_500)(message, fake);
+          return;
+        }
+        if (text.startsWith("/compact")) {
+          fake.update({ sessionUpdate: "compaction_update", status: "failed" });
+          fake.update({ sessionUpdate: "usage_update", used: 900, size: 1_048_576 });
+        } else {
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+        }
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy);
+    await session.runTurn({ prompt: "warm up" });
+    const compactions: unknown[] = [];
+    const result = await session.compact({ onCompaction: (info) => compactions.push(info) });
+    expect(compactions).toEqual([]);
+    expect(result.usage).toBeUndefined();
+    expect((await session.runTurn({ prompt: "next" })).usage?.contextTokens).toBe(1_500);
+    await session.close();
+  });
+
+  it("reports no size from a /compact agy turned away, even a smaller one", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (text !== "/compact") {
+          answer("ok", 1_500)(message, fake);
+          return;
+        }
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ Individual quota reached. Resets in 2h46m19s.\n" } });
+        fake.update({ sessionUpdate: "usage_update", used: 900, size: 1_048_576 });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy);
+    await session.runTurn({ prompt: "warm up" });
+    const sizes: number[] = [];
+    const result = await session.compact({ onUsage: (usage) => sizes.push(usage.contextTokens) }).catch(() => undefined);
+    expect(result?.usage).toBeUndefined();
+    expect(sizes).toEqual([]);
+    await session.close();
+  });
+
+  it("trusts the step log over a quota warning in a /compact's text", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (!text.startsWith("/compact")) {
+          answer("ok", 1_500)(message, fake);
+          return;
+        }
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ Individual quota reached. Resets in 2h46m19s.\n" } });
+        fake.update({ sessionUpdate: "usage_update", used: 900, size: 1_048_576 });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy, { env: { HOME: dir }, stepReader: stepReader({ type: 15, reachedModel: true }), outcomePollDelaysMs: [0, 0] });
+    await session.runTurn({ prompt: "warm up" });
+    const compactions: unknown[] = [];
+    const result = await session.compact({ onCompaction: (info) => compactions.push(info) });
+    expect(compactions).toEqual([{ trigger: "manual", preTokens: 1_500, postTokens: 900 }]);
+    expect(result.usage?.contextTokens).toBe(900);
+    await session.close();
+  });
+
+  it("reports no compaction for a quota warning the step log could not confirm or deny", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (!text.startsWith("/compact")) {
+          answer("ok", 1_500)(message, fake);
+          return;
+        }
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ Individual quota reached. Resets in 2h46m19s.\n" } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy, { env: { HOME: dir }, stepReader: stepReader(undefined), outcomePollDelaysMs: [0, 0] });
+    await session.runTurn({ prompt: "warm up" });
+    const compactions: unknown[] = [];
+    await session.compact({ onCompaction: (info) => compactions.push(info) }).catch(() => {});
+    expect(compactions).toEqual([]);
+    await session.close();
+  });
+
+  it("keeps a /compact's replies apart while it holds their sizes back", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (!text.startsWith("/compact")) {
+          answer("ok", 1_500)(message, fake);
+          return;
+        }
+        fake.respond(message.id, { stopReason: "end_turn" });
+        setTimeout(() => {
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "first message" } });
+          fake.update({ sessionUpdate: "usage_update", used: 900, size: 1_048_576 });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "second message" } });
+          fake.update({ sessionUpdate: "usage_update", used: 901, size: 1_048_576 });
+        }, 5);
+      },
+    });
+    // No step yet: the outcome check polls, and the replies land meanwhile.
+    const session = await open(agy, { env: { HOME: dir }, stepReader: stepReader(undefined), outcomePollDelaysMs: [20, 20] });
+    await session.runTurn({ prompt: "warm up" });
+    const texts: string[] = [];
+    await session.compact({ onAssistantText: (text) => texts.push(text) });
+    expect(texts).toEqual(["first message", "second message"]);
+    await session.close();
+  });
+
+  it("keeps a reading taken after agy says the compaction completed, though the /compact then fails", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (text.startsWith("/compact")) {
+          fake.update({ sessionUpdate: "compaction_update", status: "completed" });
+          fake.update({ sessionUpdate: "usage_update", used: 400, size: 1_000 });
+          fake.respond(message.id, { stopReason: "cancelled" });
+          return;
+        }
+        if (text === "warm up") {
+          answer("ok", 1_500)(message, fake);
+          return;
+        }
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy);
+    await session.runTurn({ prompt: "warm up" });
+    await expect(session.compact({})).rejects.toBeInstanceOf(Error);
+    const after = await session.runTurn({ prompt: "after" });
+    expect(after.usage?.contextTokens).toBe(400);
+    await session.close();
+  });
+
+  it("keeps the token counts a turn's response carries when nothing has measured the context", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+        fake.respond(message.id, { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 3 } });
+      },
+    });
+    const session = await open(agy);
+    const result = await session.runTurn({ prompt: "hi" });
+    expect(result.usage).toMatchObject({ inputTokens: 10, cachedInputTokens: 3, outputTokens: 5 });
+    await session.close();
+  });
+
+  it("reports no usage after a /compact until agy measures again, though a turn's response carries counts", async () => {
+    let measure = false;
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (text === "warm up") {
+          answer("ok", 1_500)(message, fake);
+          return;
+        }
+        if (text === "measured") measure = true;
+        if (measure) fake.update({ sessionUpdate: "usage_update", used: 40_000, size: 1_048_576 });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+        fake.respond(message.id, { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 3 } });
+      },
+    });
+    const session = await open(agy);
+    await session.runTurn({ prompt: "warm up" });
+    await session.compact({});
+    expect((await session.runTurn({ prompt: "after" })).usage).toBeUndefined();
+    expect((await session.runTurn({ prompt: "measured" })).usage).toMatchObject({ contextTokens: 40_000, inputTokens: 10 });
+    await session.close();
+  });
+
+  it("reports no usage, rather than an empty context, from a turn agy compacted and measured nothing after", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (text === "warm up") {
+          answer("ok", 900)(message, fake);
+          return;
+        }
+        fake.update({ sessionUpdate: "usage_update", used: 1_600, size: 1_048_576 });
+        fake.update({ sessionUpdate: "compaction_update", status: "completed" });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+        fake.respond(message.id, { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 3 } });
+      },
+    });
+    const session = await open(agy);
+    await session.runTurn({ prompt: "warm up" });
+    const sizes: number[] = [];
+    const result = await session.runTurn({ prompt: "long", onUsage: (usage) => sizes.push(usage.contextTokens) });
+    expect(result.usage).toBeUndefined();
+    expect(sizes).toEqual([1_600]);
+    await session.close();
+  });
+
+  it("drops the size measured before a compaction agy reports in a turn", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (text === "warm up") {
+          answer("ok", 900)(message, fake);
+          return;
+        }
+        fake.update({ sessionUpdate: "compaction_update", status: "completed" });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy);
+    await session.runTurn({ prompt: "warm up" });
+    const compactions: unknown[] = [];
+    const result = await session.runTurn({ prompt: "long", onCompaction: (info) => compactions.push(info) });
+    expect(compactions).toEqual([{ trigger: "auto" }]);
+    expect(result.usage).toBeUndefined();
+    await session.close();
+  });
+
   it("goes straight to the next turn when onCompactionStart aborts", async () => {
     const agy = setup({ onPrompt: answer("ok") });
     const session = await open(agy);

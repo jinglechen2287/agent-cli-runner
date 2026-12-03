@@ -3268,6 +3268,7 @@ async function openSession(context) {
   const agents = /* @__PURE__ */ new Map();
   const endedAgents = /* @__PURE__ */ new Set();
   let lastUsage;
+  let sizeUnknown = false;
   let run;
   let quietUntilPrompt = false;
   let pendingPermissions = 0;
@@ -3389,7 +3390,9 @@ async function openSession(context) {
     safeCallback(() => target.callbacks.onAssistantText?.(message));
   };
   const result = (target) => {
-    const usage = agyFinalUsage(target.usage ?? lastUsage, target.lastResponse?.usage, currentModel());
+    const measured = target.kind === "compact" ? target.usage : target.usage ?? lastUsage;
+    const unknown = !measured && (target.kind === "compact" || sizeUnknown);
+    const usage = unknown ? void 0 : agyFinalUsage(measured, target.lastResponse?.usage, currentModel());
     return {
       text: target.kind === "compact" ? "" : target.lastMessage,
       exitCode: 0,
@@ -3460,15 +3463,26 @@ async function openSession(context) {
       finish(target, { error: new AgyTurnError("The isolated agy run changed its workspace", { code: "workspace_modified" }) });
       return;
     }
+    if (target.done.settled) return;
     if (target.kind === "compact") {
-      const after = (target.usage ?? lastUsage)?.contextTokens;
-      if (!target.compactionReported && target.usedBefore !== void 0 && after !== void 0 && after < target.usedBefore) {
-        target.compactionReported = true;
-        safeCallback(() => target.callbacks.onCompaction?.({
-          trigger: "manual",
-          preTokens: target.usedBefore,
-          postTokens: after
-        }));
+      const said = target.compaction;
+      const refused = !target.cleanStep && hasAgyWarningBanner(target.promptLastMessage);
+      const compacted = said === "completed" || said === void 0 && !refused;
+      const before = target.usedBefore;
+      const after = target.usage?.contextTokens;
+      const dropped = before !== void 0 && after !== void 0 && after < before;
+      if (!compacted || said !== "completed" && !dropped) delete target.usage;
+      if (compacted) {
+        lastUsage = target.usage;
+        sizeUnknown = !target.usage;
+        if (said === void 0) {
+          target.compaction = "completed";
+          safeCallback(() => target.callbacks.onCompaction?.({
+            trigger: "manual",
+            ...before !== void 0 ? { preTokens: before } : {},
+            ...dropped ? { postTokens: after } : {}
+          }));
+        }
       }
     }
     finish(target, { result: result(target) });
@@ -3619,6 +3633,7 @@ ${prompt}` : prompt
     }
     if (target.done.settled || target.cancelRequested) return void 0;
     const confirmedClean = step?.type === AGY_PLANNER_RESPONSE_STEP_TYPE;
+    target.cleanStep = confirmedClean;
     const corroboratedIncomplete = stepReader !== void 0 && !confirmedClean && (target.stepReadError || step !== void 0);
     const outcome = classifyAgyTurnOutcome(
       stopReason,
@@ -3915,17 +3930,35 @@ ${prompt}` : prompt
         return;
       }
       case "usage_update": {
-        lastUsage = agyUsage(update, currentModel());
+        const usage = agyUsage(update, currentModel());
+        if (target?.kind === "compact" && target.compaction !== "completed") {
+          target.usage = usage;
+          if (target.answered) flush(target);
+          return;
+        }
+        lastUsage = usage;
+        sizeUnknown = false;
         if (!target) return;
-        target.usage = lastUsage;
-        const usage = lastUsage;
+        target.usage = usage;
         if (target.answered || target.kind === "continuation") flush(target);
         safeCallback(() => target.callbacks.onUsage?.(usage));
         return;
       }
       case "compaction_update": {
-        if (!target || update.status !== "completed" || target.compactionReported) return;
-        if (target.kind === "compact") target.compactionReported = true;
+        const status2 = update.status;
+        if (target?.kind === "compact" && (status2 === "failed" || status2 === "cancelled")) {
+          target.compaction ??= "failed";
+          return;
+        }
+        if (status2 !== "completed") return;
+        if (target?.kind === "compact") {
+          if (target.compaction === "completed") return;
+          target.compaction = "completed";
+        }
+        lastUsage = void 0;
+        sizeUnknown = true;
+        if (!target) return;
+        delete target.usage;
         safeCallback(() => target.callbacks.onCompaction?.({ trigger: target.kind === "compact" ? "manual" : "auto" }));
         return;
       }
@@ -4115,7 +4148,6 @@ ${prompt}` : prompt
       replyOpen: false,
       repliedSinceAnswer: false,
       cancelRequested: false,
-      compactionReported: false,
       outcomeResumed: false,
       checkingOutcome: false,
       stepReadError: false,
