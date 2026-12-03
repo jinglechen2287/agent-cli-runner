@@ -879,6 +879,8 @@ async function openSession(context: OpenContext): Promise<AgySession> {
 
   const outcomeError = async (target: Run, stopReason: string): Promise<AgyTurnOutcome | undefined> => {
     let step: AgyLastStep | undefined;
+    // Only a SQLite error during this outcome check itself corroborates a warning fallback.
+    target.stepReadError = false;
     const warningBanner = hasAgyWarningBanner(target.promptLastMessage);
     if (stepReader && target.stepIndex !== undefined) {
       const readLatest = async (): Promise<AgyLastStep | undefined> => {

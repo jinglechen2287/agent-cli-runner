@@ -3592,6 +3592,7 @@ ${prompt}` : prompt
   );
   const outcomeError = async (target, stopReason) => {
     let step;
+    target.stepReadError = false;
     const warningBanner = hasAgyWarningBanner(target.promptLastMessage);
     if (stepReader && target.stepIndex !== void 0) {
       const readLatest = async () => {
