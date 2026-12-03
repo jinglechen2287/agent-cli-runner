@@ -11,6 +11,8 @@ import { AgyTurnError } from "./errors.js";
 export const AGY_ERROR_STEP_TYPE = 17;
 /** CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn. */
 export const AGY_PLANNER_RESPONSE_STEP_TYPE = 15;
+/** Tool call step type in agy's trajectory; never ends a completed turn cleanly. */
+export const AGY_TOOL_CALL_STEP_TYPE = 132;
 /** The harness error text leads the payload; a Go stack trace follows it. */
 const MAX_ERROR_PAYLOAD_BYTES = 16_384;
 
@@ -18,15 +20,23 @@ const MAX_ERROR_PAYLOAD_BYTES = 16_384;
 const API_ERROR = /Error (\d{3}), Message: (.+?), Status: ([A-Z_]+)/s;
 // agy 1.5 with a Google account writes "STATUS (code NNN): message".
 const STATUS_ERROR = /(?<![A-Z_])([A-Z_]+) \(code (\d{3})\): (\P{Cc}+)/u;
-const QUOTA_EXHAUSTED = /\breason:QUOTA_EXHAUSTED\b/;
+const ANCHORED_STATUS_ERROR = /^([A-Z_]+) \(code (\d{3})\): (\P{Cc}+)/u;
+const QUOTA_EXHAUSTED = /\breason:QUOTA_EXHAUSTED\b|\\?"reason\\?"\s*:\s*\\?"QUOTA_EXHAUSTED\\?"/;
 // Claude rejects a saved thinking block without a valid signature. It sits in
 // agy's history, so every later prompt to that session fails the same way.
 const INVALID_THINKING_SIGNATURE =
   /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
-const RESET_TIMESTAMP = /\bquotaResetTimeStamp:([^\s\]]+)/;
-const RESET_DELAY = /\bquotaResetDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
+const RESET_TIMESTAMP =
+  /\bquotaResetTimeStamp:([^\s\]]+)|\\?"quotaResetTimeStamp\\?"\s*:\s*\\?"([^"\\]+)\\?"/;
+const RESET_DELAY =
+  /\bquotaResetDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])|\\?"quotaResetDelay\\?"\s*:\s*\\?"((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)\\?"/;
 // google.rpc.RetryInfo, which plain rate limits carry instead of a quota reset.
-const RETRY_DELAY = /\bretryDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
+const RETRY_DELAY =
+  /\bretryDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])|\\?"retryDelay\\?"\s*:\s*\\?"((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)\\?"/;
+// agy 1.5 may state the reset only in the human message: "... Resets in 2h46m19s.".
+const RESETS_IN = /\bResets in ((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?!\w|\.\d)/;
+// agy's streamed warning line for quota limits ("Individual quota reached.", "Third-party quota reached.").
+const WARNING_QUOTA_REACHED = /^(?:[\w-]+\s+)?quota reached\./i;
 const GO_DURATION_PART = /(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|h|m|s)/g;
 const GO_DURATION_UNIT_MS: Readonly<Record<string, number>> = {
   ns: 1e-6,
@@ -41,6 +51,8 @@ const GO_DURATION_UNIT_MS: Readonly<Record<string, number>> = {
 
 /** The newest step a prompt added. */
 export interface AgyLastStep {
+  /** Step index (`idx`) in agy's `steps` table, when available. */
+  index?: number;
   type: number;
   payload: Uint8Array | null;
   /** The model answered (a planner-response step) within the prompt. */
@@ -55,23 +67,176 @@ export interface AgyStepReader {
   lastStepAfter(dbPath: string, index: number): AgyLastStep | undefined;
 }
 
+export interface LoadStepReaderOptions {
+  /** Called when opening or querying agy's SQLite step log throws. */
+  onError?: (op: "lastIndex" | "lastStepAfter", error: unknown) => void;
+}
+
+export interface AgyTurnOutcome {
+  error: AgyTurnError;
+  /** When set, the session can resend this prompt once inside the same turn. */
+  resumeWith?: "continue";
+  source: "steps-db" | "stop-reason" | "warning-text";
+  stepIndex?: number;
+}
+
+function firstCapture(match: RegExpExecArray | null): string | undefined {
+  return match?.[1] ?? match?.[2];
+}
+
 function resetAtFrom(text: string, now: Date): string | undefined {
-  const timestamp = RESET_TIMESTAMP.exec(text)?.[1];
+  const timestamp = firstCapture(RESET_TIMESTAMP.exec(text));
   if (timestamp !== undefined && !Number.isNaN(Date.parse(timestamp))) return timestamp;
-  const delay = RESET_DELAY.exec(text)?.[1] ?? RETRY_DELAY.exec(text)?.[1];
+  const delay =
+    firstCapture(RESET_DELAY.exec(text))
+    ?? firstCapture(RETRY_DELAY.exec(text))
+    ?? RESETS_IN.exec(text)?.[1];
   if (delay === undefined) return undefined;
   let delayMs = 0;
   for (const [, amount, unit] of delay.matchAll(GO_DURATION_PART)) {
     delayMs += Number(amount) * (GO_DURATION_UNIT_MS[unit!] ?? 0);
   }
-  return delayMs > 0 ? new Date(now.getTime() + delayMs).toISOString() : undefined;
+  if (!Number.isFinite(delayMs) || delayMs <= 0) return undefined;
+  const reset = new Date(now.getTime() + delayMs);
+  return Number.isFinite(reset.getTime()) ? reset.toISOString() : undefined;
 }
 
 /** STATUS_ERROR's groups reordered to API_ERROR's: HTTP status, message,
  * status name. */
-function statusError(text: string): readonly [string, string, string, string] | null {
-  const match = STATUS_ERROR.exec(text);
+function statusError(text: string, anchored = false): readonly [string, string, string, string] | null {
+  const match = (anchored ? ANCHORED_STATUS_ERROR : STATUS_ERROR).exec(text);
   return match === null ? null : [match[0], match[2]!, match[3]!, match[1]!];
+}
+
+/** The warning text on the final non-empty line when it starts with `⚠ `. */
+function trailingWarningLine(text: string): string | undefined {
+  const trimmed = text.trimEnd();
+  if (!trimmed) return undefined;
+  const lastBreak = trimmed.lastIndexOf("\n");
+  const line = (lastBreak === -1 ? trimmed : trimmed.slice(lastBreak + 1)).trim();
+  const match = /^⚠\s+(.+)$/.exec(line);
+  return match?.[1];
+}
+
+/** Whether `warning` (the text after `⚠ `) matches a known agy provider error banner. */
+function isRecognizedAgyWarning(warning: string): boolean {
+  return statusError(warning, true) !== null || WARNING_QUOTA_REACHED.test(warning);
+}
+
+/** Whether the final non-empty line of `text` is a recognized agy `⚠ ` error banner. */
+export function hasAgyWarningBanner(text: string): boolean {
+  const warning = trailingWarningLine(text);
+  return warning !== undefined && isRecognizedAgyWarning(warning);
+}
+
+/** Removes a trailing recognized agy `⚠ ` error banner, returning remaining trimmed prose or `""`. */
+export function stripTrailingAgyWarningBanner(text: string): string {
+  const trimmed = text.trimEnd();
+  if (!trimmed) return "";
+  const lastBreak = trimmed.lastIndexOf("\n");
+  const line = (lastBreak === -1 ? trimmed : trimmed.slice(lastBreak + 1)).trim();
+  const match = /^⚠\s+(.+)$/.exec(line);
+  if (!match?.[1] || !isRecognizedAgyWarning(match[1])) return text;
+  return lastBreak === -1 ? "" : trimmed.slice(0, lastBreak).trimEnd();
+}
+
+/** Builds an `AgyTurnError` from a parsed `[full, httpStatus, message, status]` tuple. */
+function apiTurnError(
+  apiError: readonly [string, string, string, string],
+  text: string,
+  stopReason: string,
+  now: Date,
+  extraRetryable = false,
+): AgyTurnError {
+  const [, httpStatus, message, status] = apiError;
+  const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
+  const resetAt = resetAtFrom(text, now);
+  return new AgyTurnError(message.trim(), {
+    stopReason,
+    kind: rateLimited ? "usage_limit" : "provider_error",
+    ...(status ? { code: status } : {}),
+    retryable: rateLimited || extraRetryable || Number(httpStatus) >= 500,
+    ...(resetAt ? { resetAt } : {}),
+  });
+}
+
+/** Fallback classifier for agy's streamed `⚠ ` line when SQLite could not confirm a clean turn ending. Never sets `resumeWith`. */
+function classifyAgyWarningMessage(text: string, stopReason: string, now: Date): AgyTurnError | undefined {
+  const warning = trailingWarningLine(text);
+  if (warning === undefined) return undefined;
+  const apiError = statusError(warning, true);
+  if (apiError !== null) return apiTurnError(apiError, warning, stopReason, now);
+  if (WARNING_QUOTA_REACHED.test(warning)) {
+    const resetAt = resetAtFrom(warning, now);
+    return new AgyTurnError(warning, {
+      stopReason,
+      kind: "usage_limit",
+      code: "QUOTA_EXHAUSTED",
+      retryable: true,
+      ...(resetAt ? { resetAt } : {}),
+    });
+  }
+  return undefined;
+}
+
+/** The failure and optional retry hint a prompt's stop reason, newest step, and
+ * gated warning fallback describe, or undefined for a turn that succeeded. */
+export function classifyAgyTurnOutcome(
+  stopReason: string,
+  step: AgyLastStep | undefined,
+  now: Date,
+  warningFallback?: string,
+): AgyTurnOutcome | undefined {
+  const errorText = step?.type === AGY_ERROR_STEP_TYPE
+    ? new TextDecoder().decode(step.payload ?? new Uint8Array())
+    : undefined;
+  // The agent maps only the SDK's QUOTA_EXHAUSTED stop reason to `refusal`.
+  if (errorText === undefined && stopReason !== "refusal") {
+    if (warningFallback === undefined) return undefined;
+    const error = classifyAgyWarningMessage(warningFallback, stopReason, now);
+    return error ? { error, source: "warning-text" } : undefined;
+  }
+  const source = errorText !== undefined ? "steps-db" : "stop-reason";
+  const stepIndex = step?.index;
+  const withMeta = (error: AgyTurnError, resumeWith?: "continue"): AgyTurnOutcome => ({
+    error,
+    source,
+    ...(resumeWith ? { resumeWith } : {}),
+    ...(stepIndex !== undefined ? { stepIndex } : {}),
+  });
+  const text = errorText ?? "";
+  const apiError = API_ERROR.exec(text) ?? statusError(text);
+  const base = { stopReason } as const;
+  if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text)) {
+    const resetAt = resetAtFrom(text, now);
+    const message = apiError?.[2]?.trim() || "You have reached your Antigravity quota for this period.";
+    return withMeta(new AgyTurnError(message, {
+      ...base,
+      kind: "usage_limit",
+      code: apiError?.[3] ?? "QUOTA_EXHAUSTED",
+      retryable: true,
+      ...(resetAt ? { resetAt } : {}),
+    }));
+  }
+  if (INVALID_THINKING_SIGNATURE.test(text)) {
+    return withMeta(new AgyTurnError(
+      "Antigravity's saved conversation can no longer be sent to the model; start a fresh session.",
+      { ...base, kind: "provider_error", code: "INVALID_THINKING_SIGNATURE", retryable: true, broken: true },
+    ));
+  }
+  if (apiError === null) {
+    return withMeta(new AgyTurnError("Antigravity stopped this turn because of an error.", {
+      ...base,
+      kind: "provider_error",
+    }));
+  }
+  // A 404 before the model answered is an unknown or unentitled model; after,
+  // a transient edge error.
+  const transientNotFound = apiError[1] === "404" && step?.reachedModel === true;
+  return withMeta(
+    apiTurnError([apiError[0], apiError[1]!, apiError[2]!, apiError[3]!], text, stopReason, now, transientNotFound),
+    transientNotFound ? "continue" : undefined,
+  );
 }
 
 /** The failure a prompt's stop reason and newest step describe, or undefined
@@ -81,49 +246,7 @@ export function classifyAgyOutcome(
   step: AgyLastStep | undefined,
   now: Date,
 ): AgyTurnError | undefined {
-  const errorText = step?.type === AGY_ERROR_STEP_TYPE
-    ? new TextDecoder().decode(step.payload ?? new Uint8Array())
-    : undefined;
-  // The agent maps only the SDK's QUOTA_EXHAUSTED stop reason to `refusal`.
-  if (errorText === undefined && stopReason !== "refusal") return undefined;
-  const text = errorText ?? "";
-  const apiError = API_ERROR.exec(text) ?? statusError(text);
-  const base = { stopReason } as const;
-  if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text)) {
-    const resetAt = resetAtFrom(text, now);
-    return new AgyTurnError("You have reached your Antigravity quota for this period.", {
-      ...base,
-      kind: "usage_limit",
-      code: apiError?.[3] ?? "QUOTA_EXHAUSTED",
-      retryable: true,
-      ...(resetAt ? { resetAt } : {}),
-    });
-  }
-  if (INVALID_THINKING_SIGNATURE.test(text)) {
-    return new AgyTurnError(
-      "Antigravity's saved conversation can no longer be sent to the model; start a fresh session.",
-      { ...base, kind: "provider_error", code: "INVALID_THINKING_SIGNATURE", retryable: true, broken: true },
-    );
-  }
-  if (apiError === null) {
-    return new AgyTurnError("Antigravity stopped this turn because of an error.", {
-      ...base,
-      kind: "provider_error",
-    });
-  }
-  const [, httpStatus, message, status] = apiError;
-  const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
-  // A 404 before the model answered is an unknown or unentitled model; after,
-  // a transient edge error.
-  const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
-  const resetAt = resetAtFrom(text, now);
-  return new AgyTurnError(message!.trim(), {
-    ...base,
-    kind: rateLimited ? "usage_limit" : "provider_error",
-    ...(status ? { code: status } : {}),
-    retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
-    ...(resetAt ? { resetAt } : {}),
-  });
+  return classifyAgyTurnOutcome(stopReason, step, now)?.error;
 }
 
 interface SqliteStatement {
@@ -151,23 +274,33 @@ function loadSqlite(): Promise<SqliteModule | undefined> {
 
 /** The default step reader, on `node:sqlite`, or undefined on a runtime
  * without it: outcomes then come from the stop reason alone. */
-export async function loadNodeSqliteStepReader(): Promise<AgyStepReader | undefined> {
+export async function loadNodeSqliteStepReader(
+  options: LoadStepReaderOptions = {},
+): Promise<AgyStepReader | undefined> {
   const sqlite = await loadSqlite();
   if (!sqlite) return undefined;
-  const withSteps = <A>(file: string, read: (database: SqliteDatabase) => A): A | undefined => {
+  const withSteps = <A>(
+    op: "lastIndex" | "lastStepAfter",
+    file: string,
+    read: (database: SqliteDatabase) => A,
+  ): A | undefined => {
     let database: SqliteDatabase;
     try {
       database = new sqlite.DatabaseSync(file, { readOnly: true });
-    } catch {
+    } catch (error) {
+      options.onError?.(op, error);
       return undefined;
     }
     try {
-      database.exec("PRAGMA busy_timeout = 100");
+      // Fail immediately on an exclusive lock instead of blocking the event loop;
+      // callers retry asynchronously with abortable backoff.
+      database.exec("PRAGMA busy_timeout = 0");
       const hasSteps = database
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'")
         .get() !== undefined;
       return hasSteps ? read(database) : undefined;
-    } catch {
+    } catch (error) {
+      options.onError?.(op, error);
       return undefined;
     } finally {
       database.close();
@@ -175,24 +308,29 @@ export async function loadNodeSqliteStepReader(): Promise<AgyStepReader | undefi
   };
   return {
     lastIndex(file) {
-      return withSteps(file, (database) => {
+      return withSteps("lastIndex", file, (database) => {
         const index = database.prepare("SELECT max(idx) AS idx FROM steps").get()?.idx;
         return typeof index === "number" ? index : -1;
       });
     },
     lastStepAfter(file, index) {
-      return withSteps(file, (database) => {
+      return withSteps("lastStepAfter", file, (database) => {
         const row = database
           .prepare(
-            `SELECT step_type AS type, substr(step_payload, 1, ?) AS payload
+            `SELECT idx AS idx, step_type AS type, substr(step_payload, 1, ?) AS payload
              FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`,
           )
           .get(MAX_ERROR_PAYLOAD_BYTES, index);
         if (typeof row?.type !== "number") return undefined;
-        const reachedModel = database
-          .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
-          .get(index, AGY_PLANNER_RESPONSE_STEP_TYPE) !== undefined;
+        const reachedModel = typeof row.idx === "number"
+          ? database
+            .prepare("SELECT 1 FROM steps WHERE idx > ? AND idx <= ? AND step_type = ? LIMIT 1")
+            .get(index, row.idx, AGY_PLANNER_RESPONSE_STEP_TYPE) !== undefined
+          : database
+            .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
+            .get(index, AGY_PLANNER_RESPONSE_STEP_TYPE) !== undefined;
         return {
+          ...(typeof row.idx === "number" ? { index: row.idx } : {}),
           type: row.type,
           payload: row.payload instanceof Uint8Array ? row.payload : null,
           reachedModel,

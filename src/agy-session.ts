@@ -26,7 +26,18 @@ import {
   type AgyPermissionOption,
   type AgyToolCall,
 } from "./agy-items.js";
-import { classifyAgyOutcome, loadNodeSqliteStepReader, type AgyStepReader } from "./agy-outcome.js";
+import {
+  AGY_ERROR_STEP_TYPE,
+  AGY_PLANNER_RESPONSE_STEP_TYPE,
+  AGY_TOOL_CALL_STEP_TYPE,
+  classifyAgyTurnOutcome,
+  hasAgyWarningBanner,
+  loadNodeSqliteStepReader,
+  stripTrailingAgyWarningBanner,
+  type AgyLastStep,
+  type AgyStepReader,
+  type AgyTurnOutcome,
+} from "./agy-outcome.js";
 import { agyDataRoot, isAgyId, literalPath } from "./agy-paths.js";
 import {
   AbortError,
@@ -37,7 +48,7 @@ import {
   TimeoutError,
   UnsupportedServerRequestError,
 } from "./errors.js";
-import { createDeferred, isRecord, safeCallback, type Deferred } from "./internal.js";
+import { createDeferred, errorMessage, isRecord, safeCallback, type Deferred } from "./internal.js";
 import type { JsonRpcClient } from "./jsonrpc-process.js";
 import type {
   AgentCallbacks,
@@ -71,6 +82,10 @@ const PROMPT_AGENT_CHECK_MS = 5_000;
 /** A subagent still missing from agy's files this long after its launch is
  * given up on, so a changed file layout cannot hold a turn forever. */
 const LOST_AGENT_MS = 120_000;
+/** Backoff delays while waiting for agy's WAL step 17 commit after end_turn. */
+const OUTCOME_POLL_DELAYS_MS: readonly number[] = [25, 50, 100, 200, 400];
+/** Backoff delays when reading the initial step index before a prompt hits a transient lock. */
+const STEP_INDEX_RETRY_DELAYS_MS: readonly number[] = [50, 100];
 const IMAGE_TYPES: Readonly<Record<string, string>> = {
   ".bmp": "image/bmp",
   ".jpg": "image/jpeg",
@@ -156,6 +171,12 @@ export interface CreateAgySessionOptions {
   /** Test seam: replaces the node:sqlite step reader; null reads no step
    * log, as on a runtime without node:sqlite. */
   stepReader?: AgyStepReader | null;
+  /** Called with short diagnostic notes on step-log errors, WAL-settle retries,
+   * warning-line fallbacks, and automatic 404 retries. */
+  onDiagnostic?: (message: string) => void;
+  /** Test seam: overrides the backoff delays used while waiting for agy's step
+   * log to commit after `end_turn`. */
+  outcomePollDelaysMs?: readonly number[];
 }
 
 export type AgyTurnOptions = AgentCallbacks & {
@@ -306,6 +327,10 @@ interface Run {
   promptError?: Error;
   buffer: string;
   lastMessage: string;
+  /** Latest non-warning assistant prose seen in this run (preserved across 404 retry). */
+  lastCleanMessage: string;
+  /** Latest assistant text flushed during the current prompt (reset on retry). */
+  promptLastMessage: string;
   outputChars: number;
   toolUses: Set<string>;
   toolResults: Set<string>;
@@ -325,6 +350,12 @@ interface Run {
   usedBefore?: number;
   compactionReported: boolean;
   stepIndex?: number;
+  /** Set once this turn has automatically retried a transient post-model 404. */
+  outcomeResumed: boolean;
+  /** True while reading/polling agy's step log after a prompt answered. */
+  checkingOutcome: boolean;
+  /** True if reading agy's SQLite step log threw an error during this run. */
+  stepReadError: boolean;
   /** Fires when the run ends, telling permission callbacks to stop. */
   ended: AbortController;
   steers: Array<Deferred<void>>;
@@ -427,9 +458,18 @@ function capability(agent: AgyAgentInfo, group: string, name: string): boolean {
 async function openSession(context: OpenContext): Promise<AgySession> {
   const { options, cwd, root, client, whenExited, agent } = context;
   const isolated = options.isolated === true;
+  const diagnose = (message: string): void => {
+    safeCallback(() => options.onDiagnostic?.(message));
+  };
+  const outcomePollDelaysMs = options.outcomePollDelaysMs ?? OUTCOME_POLL_DELAYS_MS;
   const stepReader: AgyStepReader | undefined = options.stepReader === null
     ? undefined
-    : options.stepReader ?? await loadNodeSqliteStepReader();
+    : options.stepReader ?? await loadNodeSqliteStepReader({
+      onError: (op, error) => {
+        if (run) run.stepReadError = true;
+        diagnose(`step log ${op} failed: ${errorMessage(error)}`);
+      },
+    });
   const interruptGraceMs = options.interruptGraceMs ?? AGY_INTERRUPT_GRACE_MS;
   const replyQuietMs = options.replyQuietMs ?? REPLY_QUIET_MS;
   const appendViaMeta = appendCapability(agent);
@@ -597,6 +637,9 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     const message = target.buffer;
     target.buffer = "";
     target.lastMessage = message;
+    target.promptLastMessage = message;
+    const clean = stripTrailingAgyWarningBanner(message);
+    if (clean.trim()) target.lastCleanMessage = clean;
     safeCallback(() => target.callbacks.onAssistantText?.(message));
   };
 
@@ -657,7 +700,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     clearInactivity();
     const limit = options.inactivityTimeoutMs;
     const target = run;
-    if (limit === undefined || !target) return;
+    if (limit === undefined || !target || target.checkingOutcome) return;
     inactivityTimer = setTimeout(() => {
       if (run !== target) return;
       // A pending reply-end check decides how a quiet reply ends.
@@ -782,37 +825,115 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   const dbPath = (): string | undefined =>
     isAgyId(sessionId) ? join(root, "conversations", `${sessionId}.db`) : undefined;
 
-  const recordStepIndex = async (target: Run): Promise<void> => {
-    const path = dbPath();
-    if (!stepReader || !path) return;
-    try {
-      const info = await lstat(path);
-      if (info.isSymbolicLink()) return;
-    } catch {
-      target.stepIndex = -1; // the prompt creates the log
-      return;
-    }
-    const index = stepReader.lastIndex(path);
-    if (index !== undefined) target.stepIndex = index;
+  const sleepAbortable = (ms: number, signal: AbortSignal): Promise<boolean> => {
+    if (signal.aborted) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(!signal.aborted);
+      }, ms);
+      timer.unref?.();
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
   };
 
-  const outcomeError = async (target: Run, stopReason: string): Promise<AgyTurnError | undefined> => {
-    let step;
-    if (stepReader && target.stepIndex !== undefined) {
-      const path = await literalPath(root, ["conversations", `${sessionId}.db`]);
-      step = path ? stepReader.lastStepAfter(path, target.stepIndex) : undefined;
+  const recordStepIndex = async (target: Run): Promise<boolean> => {
+    const path = dbPath();
+    if (!stepReader || !path) return false;
+    try {
+      const info = await lstat(path);
+      if (info.isSymbolicLink()) return false;
+    } catch {
+      target.stepIndex = -1; // the prompt creates the log
+      return true;
     }
-    const failure = classifyAgyOutcome(stopReason, step, new Date());
-    if (!failure) return undefined;
-    return new AgyTurnError(failure.message, {
-      kind: failure.kind,
-      retryable: failure.retryable,
-      broken: failure.broken,
-      ...(failure.code !== undefined ? { code: failure.code } : {}),
-      ...(failure.resetAt !== undefined ? { resetAt: failure.resetAt } : {}),
-      ...(failure.stopReason !== undefined ? { stopReason: failure.stopReason } : {}),
-      ...(target.lastMessage ? { text: target.lastMessage } : {}),
-    });
+    const retryDelays = options.outcomePollDelaysMs
+      ? options.outcomePollDelaysMs.slice(0, STEP_INDEX_RETRY_DELAYS_MS.length)
+      : STEP_INDEX_RETRY_DELAYS_MS;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      if (attempt > 0) {
+        if (!(await sleepAbortable(retryDelays[attempt - 1]!, target.ended.signal))) return false;
+        if (target.done.settled || target.cancelRequested) return false;
+      }
+      const index = stepReader.lastIndex(path);
+      if (index !== undefined) {
+        target.stepIndex = index;
+        return true;
+      }
+    }
+    diagnose("could not read step log index before prompt");
+    return false;
+  };
+
+  const formatPromptText = (prompt: string): string =>
+    // Without _meta the system prompt rides in front of the prompt, except
+    // for a slash command such as /compact, which must come first.
+    options.appendSystemPrompt && !appendViaMeta && !prompt.startsWith("/")
+      ? `${options.appendSystemPrompt}\n\n${prompt}`
+      : prompt;
+
+  const outcomeError = async (target: Run, stopReason: string): Promise<AgyTurnOutcome | undefined> => {
+    let step: AgyLastStep | undefined;
+    const warningBanner = hasAgyWarningBanner(target.promptLastMessage);
+    if (stepReader && target.stepIndex !== undefined) {
+      const readLatest = async (): Promise<AgyLastStep | undefined> => {
+        const path = await literalPath(root, ["conversations", `${sessionId}.db`]);
+        return path ? stepReader.lastStepAfter(path, target.stepIndex!) : undefined;
+      };
+      step = await readLatest();
+      const shouldPoll = (current: AgyLastStep | undefined): boolean =>
+        current?.type !== AGY_ERROR_STEP_TYPE
+        && (warningBanner || current === undefined || (target.kind === "turn" && current.type === AGY_TOOL_CALL_STEP_TYPE));
+      if (shouldPoll(step) && outcomePollDelaysMs.length > 0) {
+        const startedAt = Date.now();
+        for (let attempt = 0; attempt < outcomePollDelaysMs.length; attempt += 1) {
+          if (target.done.settled || target.cancelRequested) return undefined;
+          if (!(await sleepAbortable(outcomePollDelaysMs[attempt]!, target.ended.signal))) return undefined;
+          if (target.done.settled || target.cancelRequested) return undefined;
+          const next = await readLatest();
+          if (next !== undefined) step = next;
+          if (step?.type === AGY_ERROR_STEP_TYPE) {
+            diagnose(`step 17 appeared after ${attempt + 1} poll(s) (${Date.now() - startedAt}ms)`);
+            break;
+          }
+          if (!warningBanner && step?.type === AGY_PLANNER_RESPONSE_STEP_TYPE) break;
+        }
+      }
+    }
+    if (target.done.settled || target.cancelRequested) return undefined;
+    // Only use the streamed warning-line fallback when SQLite step reading is
+    // enabled (`steps-db`) AND corroborated by either a SQLite read error or an
+    // incomplete non-planner step (e.g. tool call 132 or system step 101) — never
+    // on assistant text alone when no step log or error corroborated it.
+    const corroboratedIncomplete = stepReader !== undefined
+      && (target.stepReadError || (step !== undefined && step.type !== AGY_PLANNER_RESPONSE_STEP_TYPE));
+    const outcome = classifyAgyTurnOutcome(
+      stopReason,
+      step,
+      new Date(),
+      corroboratedIncomplete ? target.promptLastMessage : undefined,
+    );
+    if (!outcome) return undefined;
+    if (outcome.source === "warning-text") {
+      diagnose(`classified turn outcome from streamed warning banner (${outcome.error.kind})`);
+    }
+    const { error } = outcome;
+    return {
+      ...outcome,
+      error: new AgyTurnError(error.message, {
+        kind: error.kind,
+        retryable: error.retryable,
+        broken: error.broken,
+        ...(error.code !== undefined ? { code: error.code } : {}),
+        ...(error.resetAt !== undefined ? { resetAt: error.resetAt } : {}),
+        ...(error.stopReason !== undefined ? { stopReason: error.stopReason } : {}),
+        ...(target.lastMessage ? { text: target.lastMessage } : {}),
+      }),
+    };
   };
 
   /** Every prompt of the run has answered: decide how the run ends. */
@@ -830,11 +951,66 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
     const stopReason = typeof response.stopReason === "string" ? response.stopReason : "";
     if (stopReason === "end_turn" || stopReason === "refusal") {
-      const failure = await outcomeError(target, stopReason);
+      // The prompt has already answered; suppress inactivity timing (including
+      // late updates arriving during polling) for the whole outcome check.
+      target.checkingOutcome = true;
+      clearInactivity();
+      let outcome: AgyTurnOutcome | undefined;
+      try {
+        outcome = await outcomeError(target, stopReason);
+      } finally {
+        target.checkingOutcome = false;
+      }
       if (target.done.settled) return;
-      if (failure) {
-        finish(target, { error: failure });
-        if (failure.broken) void closeWith(failure);
+      if (target.cancelRequested) {
+        finish(target, { error: target.interruption ?? runAborted("agy") });
+        return;
+      }
+      if (outcome) {
+        if (
+          outcome.resumeWith
+          && !target.outcomeResumed
+          && target.kind === "turn"
+          && !isolated
+          && !options.ephemeral
+        ) {
+          let canRetry = true;
+          if (outcome.stepIndex !== undefined) {
+            target.stepIndex = outcome.stepIndex;
+          } else {
+            const refreshed = await recordStepIndex(target);
+            if (target.done.settled) return;
+            if (target.cancelRequested) {
+              finish(target, { error: target.interruption ?? runAborted("agy") });
+              return;
+            }
+            canRetry = refreshed;
+          }
+          if (canRetry) {
+            target.outcomeResumed = true;
+            target.answered = false;
+            target.repliedSinceAnswer = false;
+            target.replyOpen = false;
+            delete target.lastResponse;
+            delete target.promptError;
+            target.buffer = "";
+            target.lastMessage = target.lastCleanMessage;
+            target.promptLastMessage = "";
+            target.stepReadError = false;
+            clearReplyTimer();
+            diagnose(`transient NOT_FOUND (404); retrying once with "${outcome.resumeWith}"`);
+            if (target.done.settled) return;
+            if (target.cancelRequested) {
+              finish(target, { error: target.interruption ?? runAborted("agy") });
+              return;
+            }
+            sendPrompt(target, [{ type: "text", text: formatPromptText(outcome.resumeWith) }]);
+            armInactivity();
+            return;
+          }
+        }
+        finish(target, { error: outcome.error });
+        if (outcome.error.broken) void closeWith(outcome.error);
         return;
       }
       if (stopReason === "refusal") {
@@ -1278,6 +1454,8 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       outstanding: 0,
       buffer: "",
       lastMessage: "",
+      lastCleanMessage: "",
+      promptLastMessage: "",
       outputChars: 0,
       toolUses: new Set(),
       toolResults: new Set(),
@@ -1289,6 +1467,9 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       repliedSinceAnswer: false,
       cancelRequested: false,
       compactionReported: false,
+      outcomeResumed: false,
+      checkingOutcome: false,
+      stepReadError: false,
       ended: new AbortController(),
       steers: [],
     };
@@ -1363,12 +1544,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       await applying;
       if (target.done.settled) return;
       const blocks: Array<Record<string, unknown>> = [];
-      // Without _meta the system prompt rides in front of the prompt, except
-      // for a slash command such as /compact, which must come first.
-      const text = options.appendSystemPrompt && !appendViaMeta && !turnOptions.prompt.startsWith("/")
-        ? `${options.appendSystemPrompt}\n\n${turnOptions.prompt}`
-        : turnOptions.prompt;
-      blocks.push({ type: "text", text });
+      blocks.push({ type: "text", text: formatPromptText(turnOptions.prompt) });
       if (turnOptions.imagePaths?.length) {
         const prompt = agent.capabilities.promptCapabilities;
         if (!isRecord(prompt) || prompt.image !== true) {

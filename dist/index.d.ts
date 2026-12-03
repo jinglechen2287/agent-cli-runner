@@ -898,6 +898,8 @@ declare class SteerRejectedError extends Error {
 
 /** The newest step a prompt added. */
 interface AgyLastStep {
+    /** Step index (`idx`) in agy's `steps` table, when available. */
+    index?: number;
     type: number;
     payload: Uint8Array | null;
     /** The model answered (a planner-response step) within the prompt. */
@@ -1002,6 +1004,12 @@ interface CreateAgySessionOptions {
     /** Test seam: replaces the node:sqlite step reader; null reads no step
      * log, as on a runtime without node:sqlite. */
     stepReader?: AgyStepReader | null;
+    /** Called with short diagnostic notes on step-log errors, WAL-settle retries,
+     * warning-line fallbacks, and automatic 404 retries. */
+    onDiagnostic?: (message: string) => void;
+    /** Test seam: overrides the backoff delays used while waiting for agy's step
+     * log to commit after `end_turn`. */
+    outcomePollDelaysMs?: readonly number[];
 }
 type AgyTurnOptions = AgentCallbacks & {
     prompt: string;

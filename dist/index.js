@@ -2870,14 +2870,18 @@ function permissionOptions(value) {
 // src/agy-outcome.ts
 var AGY_ERROR_STEP_TYPE = 17;
 var AGY_PLANNER_RESPONSE_STEP_TYPE = 15;
+var AGY_TOOL_CALL_STEP_TYPE = 132;
 var MAX_ERROR_PAYLOAD_BYTES = 16384;
 var API_ERROR = /Error (\d{3}), Message: (.+?), Status: ([A-Z_]+)/s;
 var STATUS_ERROR = new RegExp("(?<![A-Z_])([A-Z_]+) \\(code (\\d{3})\\): (\\P{Cc}+)", "u");
-var QUOTA_EXHAUSTED = /\breason:QUOTA_EXHAUSTED\b/;
+var ANCHORED_STATUS_ERROR = new RegExp("^([A-Z_]+) \\(code (\\d{3})\\): (\\P{Cc}+)", "u");
+var QUOTA_EXHAUSTED = /\breason:QUOTA_EXHAUSTED\b|\\?"reason\\?"\s*:\s*\\?"QUOTA_EXHAUSTED\\?"/;
 var INVALID_THINKING_SIGNATURE = /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
-var RESET_TIMESTAMP = /\bquotaResetTimeStamp:([^\s\]]+)/;
-var RESET_DELAY = /\bquotaResetDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
-var RETRY_DELAY = /\bretryDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
+var RESET_TIMESTAMP = /\bquotaResetTimeStamp:([^\s\]]+)|\\?"quotaResetTimeStamp\\?"\s*:\s*\\?"([^"\\]+)\\?"/;
+var RESET_DELAY = /\bquotaResetDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])|\\?"quotaResetDelay\\?"\s*:\s*\\?"((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)\\?"/;
+var RETRY_DELAY = /\bretryDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])|\\?"retryDelay\\?"\s*:\s*\\?"((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)\\?"/;
+var RESETS_IN = /\bResets in ((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?!\w|\.\d)/;
+var WARNING_QUOTA_REACHED = /^(?:[\w-]+\s+)?quota reached\./i;
 var GO_DURATION_PART = /(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|h|m|s)/g;
 var GO_DURATION_UNIT_MS = {
   ns: 1e-6,
@@ -2889,60 +2893,125 @@ var GO_DURATION_UNIT_MS = {
   m: 6e4,
   h: 36e5
 };
+function firstCapture(match) {
+  return match?.[1] ?? match?.[2];
+}
 function resetAtFrom(text3, now) {
-  const timestamp = RESET_TIMESTAMP.exec(text3)?.[1];
+  const timestamp = firstCapture(RESET_TIMESTAMP.exec(text3));
   if (timestamp !== void 0 && !Number.isNaN(Date.parse(timestamp))) return timestamp;
-  const delay = RESET_DELAY.exec(text3)?.[1] ?? RETRY_DELAY.exec(text3)?.[1];
+  const delay = firstCapture(RESET_DELAY.exec(text3)) ?? firstCapture(RETRY_DELAY.exec(text3)) ?? RESETS_IN.exec(text3)?.[1];
   if (delay === void 0) return void 0;
   let delayMs = 0;
   for (const [, amount, unit] of delay.matchAll(GO_DURATION_PART)) {
     delayMs += Number(amount) * (GO_DURATION_UNIT_MS[unit] ?? 0);
   }
-  return delayMs > 0 ? new Date(now.getTime() + delayMs).toISOString() : void 0;
+  if (!Number.isFinite(delayMs) || delayMs <= 0) return void 0;
+  const reset = new Date(now.getTime() + delayMs);
+  return Number.isFinite(reset.getTime()) ? reset.toISOString() : void 0;
 }
-function statusError(text3) {
-  const match = STATUS_ERROR.exec(text3);
+function statusError(text3, anchored = false) {
+  const match = (anchored ? ANCHORED_STATUS_ERROR : STATUS_ERROR).exec(text3);
   return match === null ? null : [match[0], match[2], match[3], match[1]];
 }
-function classifyAgyOutcome(stopReason, step, now) {
+function trailingWarningLine(text3) {
+  const trimmed = text3.trimEnd();
+  if (!trimmed) return void 0;
+  const lastBreak = trimmed.lastIndexOf("\n");
+  const line2 = (lastBreak === -1 ? trimmed : trimmed.slice(lastBreak + 1)).trim();
+  const match = /^⚠\s+(.+)$/.exec(line2);
+  return match?.[1];
+}
+function isRecognizedAgyWarning(warning) {
+  return statusError(warning, true) !== null || WARNING_QUOTA_REACHED.test(warning);
+}
+function hasAgyWarningBanner(text3) {
+  const warning = trailingWarningLine(text3);
+  return warning !== void 0 && isRecognizedAgyWarning(warning);
+}
+function stripTrailingAgyWarningBanner(text3) {
+  const trimmed = text3.trimEnd();
+  if (!trimmed) return "";
+  const lastBreak = trimmed.lastIndexOf("\n");
+  const line2 = (lastBreak === -1 ? trimmed : trimmed.slice(lastBreak + 1)).trim();
+  const match = /^⚠\s+(.+)$/.exec(line2);
+  if (!match?.[1] || !isRecognizedAgyWarning(match[1])) return text3;
+  return lastBreak === -1 ? "" : trimmed.slice(0, lastBreak).trimEnd();
+}
+function apiTurnError(apiError, text3, stopReason, now, extraRetryable = false) {
+  const [, httpStatus, message, status2] = apiError;
+  const rateLimited = httpStatus === "429" || status2 === "RESOURCE_EXHAUSTED";
+  const resetAt = resetAtFrom(text3, now);
+  return new AgyTurnError(message.trim(), {
+    stopReason,
+    kind: rateLimited ? "usage_limit" : "provider_error",
+    ...status2 ? { code: status2 } : {},
+    retryable: rateLimited || extraRetryable || Number(httpStatus) >= 500,
+    ...resetAt ? { resetAt } : {}
+  });
+}
+function classifyAgyWarningMessage(text3, stopReason, now) {
+  const warning = trailingWarningLine(text3);
+  if (warning === void 0) return void 0;
+  const apiError = statusError(warning, true);
+  if (apiError !== null) return apiTurnError(apiError, warning, stopReason, now);
+  if (WARNING_QUOTA_REACHED.test(warning)) {
+    const resetAt = resetAtFrom(warning, now);
+    return new AgyTurnError(warning, {
+      stopReason,
+      kind: "usage_limit",
+      code: "QUOTA_EXHAUSTED",
+      retryable: true,
+      ...resetAt ? { resetAt } : {}
+    });
+  }
+  return void 0;
+}
+function classifyAgyTurnOutcome(stopReason, step, now, warningFallback) {
   const errorText = step?.type === AGY_ERROR_STEP_TYPE ? new TextDecoder().decode(step.payload ?? new Uint8Array()) : void 0;
-  if (errorText === void 0 && stopReason !== "refusal") return void 0;
+  if (errorText === void 0 && stopReason !== "refusal") {
+    if (warningFallback === void 0) return void 0;
+    const error = classifyAgyWarningMessage(warningFallback, stopReason, now);
+    return error ? { error, source: "warning-text" } : void 0;
+  }
+  const source = errorText !== void 0 ? "steps-db" : "stop-reason";
+  const stepIndex = step?.index;
+  const withMeta = (error, resumeWith) => ({
+    error,
+    source,
+    ...resumeWith ? { resumeWith } : {},
+    ...stepIndex !== void 0 ? { stepIndex } : {}
+  });
   const text3 = errorText ?? "";
   const apiError = API_ERROR.exec(text3) ?? statusError(text3);
   const base = { stopReason };
   if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text3)) {
-    const resetAt2 = resetAtFrom(text3, now);
-    return new AgyTurnError("You have reached your Antigravity quota for this period.", {
+    const resetAt = resetAtFrom(text3, now);
+    const message = apiError?.[2]?.trim() || "You have reached your Antigravity quota for this period.";
+    return withMeta(new AgyTurnError(message, {
       ...base,
       kind: "usage_limit",
       code: apiError?.[3] ?? "QUOTA_EXHAUSTED",
       retryable: true,
-      ...resetAt2 ? { resetAt: resetAt2 } : {}
-    });
+      ...resetAt ? { resetAt } : {}
+    }));
   }
   if (INVALID_THINKING_SIGNATURE.test(text3)) {
-    return new AgyTurnError(
+    return withMeta(new AgyTurnError(
       "Antigravity's saved conversation can no longer be sent to the model; start a fresh session.",
       { ...base, kind: "provider_error", code: "INVALID_THINKING_SIGNATURE", retryable: true, broken: true }
-    );
+    ));
   }
   if (apiError === null) {
-    return new AgyTurnError("Antigravity stopped this turn because of an error.", {
+    return withMeta(new AgyTurnError("Antigravity stopped this turn because of an error.", {
       ...base,
       kind: "provider_error"
-    });
+    }));
   }
-  const [, httpStatus, message, status2] = apiError;
-  const rateLimited = httpStatus === "429" || status2 === "RESOURCE_EXHAUSTED";
-  const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
-  const resetAt = resetAtFrom(text3, now);
-  return new AgyTurnError(message.trim(), {
-    ...base,
-    kind: rateLimited ? "usage_limit" : "provider_error",
-    ...status2 ? { code: status2 } : {},
-    retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
-    ...resetAt ? { resetAt } : {}
-  });
+  const transientNotFound = apiError[1] === "404" && step?.reachedModel === true;
+  return withMeta(
+    apiTurnError([apiError[0], apiError[1], apiError[2], apiError[3]], text3, stopReason, now, transientNotFound),
+    transientNotFound ? "continue" : void 0
+  );
 }
 var sqliteModule;
 function loadSqlite() {
@@ -2952,21 +3021,23 @@ function loadSqlite() {
   );
   return sqliteModule;
 }
-async function loadNodeSqliteStepReader() {
+async function loadNodeSqliteStepReader(options = {}) {
   const sqlite = await loadSqlite();
   if (!sqlite) return void 0;
-  const withSteps = (file, read) => {
+  const withSteps = (op, file, read) => {
     let database;
     try {
       database = new sqlite.DatabaseSync(file, { readOnly: true });
-    } catch {
+    } catch (error) {
+      options.onError?.(op, error);
       return void 0;
     }
     try {
-      database.exec("PRAGMA busy_timeout = 100");
+      database.exec("PRAGMA busy_timeout = 0");
       const hasSteps = database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'").get() !== void 0;
       return hasSteps ? read(database) : void 0;
-    } catch {
+    } catch (error) {
+      options.onError?.(op, error);
       return void 0;
     } finally {
       database.close();
@@ -2974,20 +3045,21 @@ async function loadNodeSqliteStepReader() {
   };
   return {
     lastIndex(file) {
-      return withSteps(file, (database) => {
+      return withSteps("lastIndex", file, (database) => {
         const index = database.prepare("SELECT max(idx) AS idx FROM steps").get()?.idx;
         return typeof index === "number" ? index : -1;
       });
     },
     lastStepAfter(file, index) {
-      return withSteps(file, (database) => {
+      return withSteps("lastStepAfter", file, (database) => {
         const row = database.prepare(
-          `SELECT step_type AS type, substr(step_payload, 1, ?) AS payload
+          `SELECT idx AS idx, step_type AS type, substr(step_payload, 1, ?) AS payload
              FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`
         ).get(MAX_ERROR_PAYLOAD_BYTES, index);
         if (typeof row?.type !== "number") return void 0;
-        const reachedModel = database.prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1").get(index, AGY_PLANNER_RESPONSE_STEP_TYPE) !== void 0;
+        const reachedModel = typeof row.idx === "number" ? database.prepare("SELECT 1 FROM steps WHERE idx > ? AND idx <= ? AND step_type = ? LIMIT 1").get(index, row.idx, AGY_PLANNER_RESPONSE_STEP_TYPE) !== void 0 : database.prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1").get(index, AGY_PLANNER_RESPONSE_STEP_TYPE) !== void 0;
         return {
+          ...typeof row.idx === "number" ? { index: row.idx } : {},
           type: row.type,
           payload: row.payload instanceof Uint8Array ? row.payload : null,
           reachedModel
@@ -3008,6 +3080,8 @@ var OPEN_REPLY_QUIET_MS = 12e4;
 var HOLD_CHECK_MS = 3e4;
 var PROMPT_AGENT_CHECK_MS = 5e3;
 var LOST_AGENT_MS = 12e4;
+var OUTCOME_POLL_DELAYS_MS = [25, 50, 100, 200, 400];
+var STEP_INDEX_RETRY_DELAYS_MS = [50, 100];
 var IMAGE_TYPES = {
   ".bmp": "image/bmp",
   ".jpg": "image/jpeg",
@@ -3169,7 +3243,16 @@ function capability(agent, group, name) {
 async function openSession(context) {
   const { options, cwd, root, client, whenExited, agent } = context;
   const isolated = options.isolated === true;
-  const stepReader = options.stepReader === null ? void 0 : options.stepReader ?? await loadNodeSqliteStepReader();
+  const diagnose = (message) => {
+    safeCallback(() => options.onDiagnostic?.(message));
+  };
+  const outcomePollDelaysMs = options.outcomePollDelaysMs ?? OUTCOME_POLL_DELAYS_MS;
+  const stepReader = options.stepReader === null ? void 0 : options.stepReader ?? await loadNodeSqliteStepReader({
+    onError: (op, error) => {
+      if (run) run.stepReadError = true;
+      diagnose(`step log ${op} failed: ${errorMessage(error)}`);
+    }
+  });
   const interruptGraceMs = options.interruptGraceMs ?? AGY_INTERRUPT_GRACE_MS;
   const replyQuietMs = options.replyQuietMs ?? REPLY_QUIET_MS;
   const appendViaMeta = appendCapability(agent);
@@ -3300,6 +3383,9 @@ async function openSession(context) {
     const message = target.buffer;
     target.buffer = "";
     target.lastMessage = message;
+    target.promptLastMessage = message;
+    const clean = stripTrailingAgyWarningBanner(message);
+    if (clean.trim()) target.lastCleanMessage = clean;
     safeCallback(() => target.callbacks.onAssistantText?.(message));
   };
   const result = (target) => {
@@ -3354,7 +3440,7 @@ async function openSession(context) {
     clearInactivity();
     const limit = options.inactivityTimeoutMs;
     const target = run;
-    if (limit === void 0 || !target) return;
+    if (limit === void 0 || !target || target.checkingOutcome) return;
     inactivityTimer = setTimeout(() => {
       if (run !== target) return;
       const paused = pendingPermissions > 0 || waitedTools(target) > 0 || runningAgents(target).length > 0 || replyTimer !== void 0;
@@ -3456,36 +3542,104 @@ async function openSession(context) {
     commandHoldTimer.unref?.();
   };
   const dbPath = () => isAgyId(sessionId) ? join2(root, "conversations", `${sessionId}.db`) : void 0;
+  const sleepAbortable = (ms, signal) => {
+    if (signal.aborted) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(!signal.aborted);
+      }, ms);
+      timer.unref?.();
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  };
   const recordStepIndex = async (target) => {
     const path = dbPath();
-    if (!stepReader || !path) return;
+    if (!stepReader || !path) return false;
     try {
       const info = await lstat2(path);
-      if (info.isSymbolicLink()) return;
+      if (info.isSymbolicLink()) return false;
     } catch {
       target.stepIndex = -1;
-      return;
+      return true;
     }
-    const index = stepReader.lastIndex(path);
-    if (index !== void 0) target.stepIndex = index;
+    const retryDelays = options.outcomePollDelaysMs ? options.outcomePollDelaysMs.slice(0, STEP_INDEX_RETRY_DELAYS_MS.length) : STEP_INDEX_RETRY_DELAYS_MS;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      if (attempt > 0) {
+        if (!await sleepAbortable(retryDelays[attempt - 1], target.ended.signal)) return false;
+        if (target.done.settled || target.cancelRequested) return false;
+      }
+      const index = stepReader.lastIndex(path);
+      if (index !== void 0) {
+        target.stepIndex = index;
+        return true;
+      }
+    }
+    diagnose("could not read step log index before prompt");
+    return false;
   };
+  const formatPromptText = (prompt) => (
+    // Without _meta the system prompt rides in front of the prompt, except
+    // for a slash command such as /compact, which must come first.
+    options.appendSystemPrompt && !appendViaMeta && !prompt.startsWith("/") ? `${options.appendSystemPrompt}
+
+${prompt}` : prompt
+  );
   const outcomeError = async (target, stopReason) => {
     let step;
+    const warningBanner = hasAgyWarningBanner(target.promptLastMessage);
     if (stepReader && target.stepIndex !== void 0) {
-      const path = await literalPath(root, ["conversations", `${sessionId}.db`]);
-      step = path ? stepReader.lastStepAfter(path, target.stepIndex) : void 0;
+      const readLatest = async () => {
+        const path = await literalPath(root, ["conversations", `${sessionId}.db`]);
+        return path ? stepReader.lastStepAfter(path, target.stepIndex) : void 0;
+      };
+      step = await readLatest();
+      const shouldPoll = (current) => current?.type !== AGY_ERROR_STEP_TYPE && (warningBanner || current === void 0 || target.kind === "turn" && current.type === AGY_TOOL_CALL_STEP_TYPE);
+      if (shouldPoll(step) && outcomePollDelaysMs.length > 0) {
+        const startedAt = Date.now();
+        for (let attempt = 0; attempt < outcomePollDelaysMs.length; attempt += 1) {
+          if (target.done.settled || target.cancelRequested) return void 0;
+          if (!await sleepAbortable(outcomePollDelaysMs[attempt], target.ended.signal)) return void 0;
+          if (target.done.settled || target.cancelRequested) return void 0;
+          const next = await readLatest();
+          if (next !== void 0) step = next;
+          if (step?.type === AGY_ERROR_STEP_TYPE) {
+            diagnose(`step 17 appeared after ${attempt + 1} poll(s) (${Date.now() - startedAt}ms)`);
+            break;
+          }
+          if (!warningBanner && step?.type === AGY_PLANNER_RESPONSE_STEP_TYPE) break;
+        }
+      }
     }
-    const failure = classifyAgyOutcome(stopReason, step, /* @__PURE__ */ new Date());
-    if (!failure) return void 0;
-    return new AgyTurnError(failure.message, {
-      kind: failure.kind,
-      retryable: failure.retryable,
-      broken: failure.broken,
-      ...failure.code !== void 0 ? { code: failure.code } : {},
-      ...failure.resetAt !== void 0 ? { resetAt: failure.resetAt } : {},
-      ...failure.stopReason !== void 0 ? { stopReason: failure.stopReason } : {},
-      ...target.lastMessage ? { text: target.lastMessage } : {}
-    });
+    if (target.done.settled || target.cancelRequested) return void 0;
+    const corroboratedIncomplete = stepReader !== void 0 && (target.stepReadError || step !== void 0 && step.type !== AGY_PLANNER_RESPONSE_STEP_TYPE);
+    const outcome = classifyAgyTurnOutcome(
+      stopReason,
+      step,
+      /* @__PURE__ */ new Date(),
+      corroboratedIncomplete ? target.promptLastMessage : void 0
+    );
+    if (!outcome) return void 0;
+    if (outcome.source === "warning-text") {
+      diagnose(`classified turn outcome from streamed warning banner (${outcome.error.kind})`);
+    }
+    const { error } = outcome;
+    return {
+      ...outcome,
+      error: new AgyTurnError(error.message, {
+        kind: error.kind,
+        retryable: error.retryable,
+        broken: error.broken,
+        ...error.code !== void 0 ? { code: error.code } : {},
+        ...error.resetAt !== void 0 ? { resetAt: error.resetAt } : {},
+        ...error.stopReason !== void 0 ? { stopReason: error.stopReason } : {},
+        ...target.lastMessage ? { text: target.lastMessage } : {}
+      })
+    };
   };
   const promptsAnswered = async (target) => {
     if (target.done.settled) return;
@@ -3501,11 +3655,58 @@ async function openSession(context) {
     }
     const stopReason = typeof response.stopReason === "string" ? response.stopReason : "";
     if (stopReason === "end_turn" || stopReason === "refusal") {
-      const failure = await outcomeError(target, stopReason);
+      target.checkingOutcome = true;
+      clearInactivity();
+      let outcome;
+      try {
+        outcome = await outcomeError(target, stopReason);
+      } finally {
+        target.checkingOutcome = false;
+      }
       if (target.done.settled) return;
-      if (failure) {
-        finish(target, { error: failure });
-        if (failure.broken) void closeWith(failure);
+      if (target.cancelRequested) {
+        finish(target, { error: target.interruption ?? runAborted("agy") });
+        return;
+      }
+      if (outcome) {
+        if (outcome.resumeWith && !target.outcomeResumed && target.kind === "turn" && !isolated && !options.ephemeral) {
+          let canRetry = true;
+          if (outcome.stepIndex !== void 0) {
+            target.stepIndex = outcome.stepIndex;
+          } else {
+            const refreshed = await recordStepIndex(target);
+            if (target.done.settled) return;
+            if (target.cancelRequested) {
+              finish(target, { error: target.interruption ?? runAborted("agy") });
+              return;
+            }
+            canRetry = refreshed;
+          }
+          if (canRetry) {
+            target.outcomeResumed = true;
+            target.answered = false;
+            target.repliedSinceAnswer = false;
+            target.replyOpen = false;
+            delete target.lastResponse;
+            delete target.promptError;
+            target.buffer = "";
+            target.lastMessage = target.lastCleanMessage;
+            target.promptLastMessage = "";
+            target.stepReadError = false;
+            clearReplyTimer();
+            diagnose(`transient NOT_FOUND (404); retrying once with "${outcome.resumeWith}"`);
+            if (target.done.settled) return;
+            if (target.cancelRequested) {
+              finish(target, { error: target.interruption ?? runAborted("agy") });
+              return;
+            }
+            sendPrompt(target, [{ type: "text", text: formatPromptText(outcome.resumeWith) }]);
+            armInactivity();
+            return;
+          }
+        }
+        finish(target, { error: outcome.error });
+        if (outcome.error.broken) void closeWith(outcome.error);
         return;
       }
       if (stopReason === "refusal") {
@@ -3899,6 +4100,8 @@ async function openSession(context) {
       outstanding: 0,
       buffer: "",
       lastMessage: "",
+      lastCleanMessage: "",
+      promptLastMessage: "",
       outputChars: 0,
       toolUses: /* @__PURE__ */ new Set(),
       toolResults: /* @__PURE__ */ new Set(),
@@ -3910,6 +4113,9 @@ async function openSession(context) {
       repliedSinceAnswer: false,
       cancelRequested: false,
       compactionReported: false,
+      outcomeResumed: false,
+      checkingOutcome: false,
+      stepReadError: false,
       ended: new AbortController(),
       steers: []
     };
@@ -3960,10 +4166,7 @@ async function openSession(context) {
       await applying;
       if (target.done.settled) return;
       const blocks = [];
-      const text3 = options.appendSystemPrompt && !appendViaMeta && !turnOptions.prompt.startsWith("/") ? `${options.appendSystemPrompt}
-
-${turnOptions.prompt}` : turnOptions.prompt;
-      blocks.push({ type: "text", text: text3 });
+      blocks.push({ type: "text", text: formatPromptText(turnOptions.prompt) });
       if (turnOptions.imagePaths?.length) {
         const prompt = agent.capabilities.promptCapabilities;
         if (!isRecord(prompt) || prompt.image !== true) {

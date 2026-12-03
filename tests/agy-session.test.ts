@@ -458,10 +458,11 @@ describe("steering", () => {
   });
 });
 
-function stepReader(step: { type: number; text?: string; reachedModel?: boolean } | undefined): AgyStepReader {
+function stepReader(step: { index?: number; type: number; text?: string; reachedModel?: boolean } | undefined): AgyStepReader {
   return {
     lastIndex: () => 4,
     lastStepAfter: () => step && {
+      ...(step.index !== undefined ? { index: step.index } : {}),
       type: step.type,
       payload: step.text === undefined ? null : new TextEncoder().encode(step.text),
       reachedModel: step.reachedModel ?? false,
@@ -469,13 +470,21 @@ function stepReader(step: { type: number; text?: string; reachedModel?: boolean 
   };
 }
 
+function makeConversationDb(dir: string): void {
+  mkdirSync(join(dir, ".gemini", "antigravity-cli", "conversations"), { recursive: true });
+  writeFileSync(join(dir, ".gemini", "antigravity-cli", "conversations", `${SESSION}.db`), "");
+}
+
 describe("turn outcomes from agy's step log", () => {
-  async function turnWith(step: Parameters<typeof stepReader>[0], stopReason = "end_turn") {
+  async function turnWith(
+    step: Parameters<typeof stepReader>[0],
+    stopReason = "end_turn",
+    options: Partial<CreateAgySessionOptions> = {},
+  ) {
     const dir = home();
-    mkdirSync(join(dir, ".gemini", "antigravity-cli", "conversations"), { recursive: true });
-    writeFileSync(join(dir, ".gemini", "antigravity-cli", "conversations", `${SESSION}.db`), "");
+    makeConversationDb(dir);
     const agy = setup({ onPrompt: (message, fake) => fake.respond(message.id, { stopReason }) });
-    const session = await open(agy, { env: { HOME: dir }, stepReader: stepReader(step) });
+    const session = await open(agy, { env: { HOME: dir }, stepReader: stepReader(step), outcomePollDelaysMs: [0, 0], ...options });
     const outcome = await session.runTurn({ prompt: "x" }).then((value) => ({ value }), (error: unknown) => ({ error }));
     return { session, outcome, agy };
   }
@@ -497,12 +506,547 @@ describe("turn outcomes from agy's step log", () => {
     await vi.waitFor(() => expect(session.closed).toBe(true));
   });
 
-  it("marks a 404 after the model answered retryable, without another prompt", async () => {
-    const { session, outcome, agy } = await turnWith({ type: 17, text: "NOT_FOUND (code 404): gone", reachedModel: true });
-    expect("error" in outcome && outcome.error).toMatchObject({ kind: "provider_error", retryable: true });
-    expect(agy.prompts()).toHaveLength(1);
+  it("retries once with continue on a post-model 404, advancing stepIndex from the 404 step", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    const diagnostics: string[] = [];
+    const seenAfter: number[] = [];
+    let promptCount = 0;
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptCount += 1;
+        if (promptCount === 1) {
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n" } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+          return;
+        }
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Recovered answer" } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const reader: AgyStepReader = {
+      lastIndex: () => 950,
+      lastStepAfter(_dbPath, index) {
+        seenAfter.push(index);
+        if (index < 961) {
+          return {
+            index: 961,
+            type: 17,
+            payload: new TextEncoder().encode("NOT_FOUND (code 404): Requested entity was not found."),
+            reachedModel: true,
+          };
+        }
+        return { index: 965, type: 15, payload: null, reachedModel: true };
+      },
+    };
+    const session = await open(agy, {
+      env: { HOME: dir },
+      stepReader: reader,
+      outcomePollDelaysMs: [0, 0],
+      onDiagnostic: (message) => diagnostics.push(message),
+    });
+    const result = await session.runTurn({ prompt: "fix it" });
+    expect(result.text).toBe("Recovered answer");
+    expect(agy.prompts().map((p) => p.params?.prompt)).toEqual([
+      [{ type: "text", text: "fix it" }],
+      [{ type: "text", text: "continue" }],
+    ]);
+    expect(seenAfter).toEqual([950, 961]);
+    expect(diagnostics.some((line) => line.includes("404") && line.includes("continue"))).toBe(true);
     expect(session.closed).toBe(false);
     await session.close();
+  });
+
+  it("fails after a second 404 in the same turn without retrying again", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    let idx = 961;
+    const agy = setup({ onPrompt: (message, fake) => fake.respond(message.id, { stopReason: "end_turn" }) });
+    const reader: AgyStepReader = {
+      lastIndex: () => 950,
+      lastStepAfter(_dbPath, index) {
+        if (index >= idx) idx += 1;
+        return {
+          index: idx,
+          type: 17,
+          payload: new TextEncoder().encode("NOT_FOUND (code 404): gone"),
+          reachedModel: true,
+        };
+      },
+    };
+    const session = await open(agy, { env: { HOME: dir }, stepReader: reader, outcomePollDelaysMs: [0, 0] });
+    await expect(session.runTurn({ prompt: "x" })).rejects.toMatchObject({ kind: "provider_error", code: "NOT_FOUND", retryable: true });
+    expect(agy.prompts()).toHaveLength(2);
+    expect(session.closed).toBe(false);
+    await session.close();
+  });
+
+  it("never retries a pre-model 404, or a 404 on compact, isolated, or ephemeral sessions", async () => {
+    const pre = await turnWith({ index: 10, type: 17, text: "NOT_FOUND (code 404): bad model", reachedModel: false });
+    expect("error" in pre.outcome && pre.outcome.error).toMatchObject({ kind: "provider_error", code: "NOT_FOUND", retryable: false });
+    expect(pre.agy.prompts()).toHaveLength(1);
+    await pre.session.close();
+
+    const ephemeral = await turnWith(
+      { index: 10, type: 17, text: "NOT_FOUND (code 404): gone", reachedModel: true },
+      "end_turn",
+      { ephemeral: true },
+    );
+    expect("error" in ephemeral.outcome && ephemeral.outcome.error).toMatchObject({ kind: "provider_error", code: "NOT_FOUND", retryable: true });
+    expect(ephemeral.agy.prompts()).toHaveLength(1);
+    await ephemeral.session.close();
+
+    const dir = home();
+    makeConversationDb(dir);
+    const agyCompact = setup({ onPrompt: (message, fake) => fake.respond(message.id, { stopReason: "end_turn" }) });
+    const compactSession = await open(agyCompact, {
+      env: { HOME: dir },
+      stepReader: stepReader({ index: 10, type: 17, text: "NOT_FOUND (code 404): gone", reachedModel: true }),
+      outcomePollDelaysMs: [0, 0],
+    });
+    await expect(compactSession.compact({})).rejects.toMatchObject({ kind: "provider_error", code: "NOT_FOUND" });
+    expect(agyCompact.prompts()).toHaveLength(1);
+    await compactSession.close();
+  });
+
+  it("rejects with usage_limit when a 404 retry hits quota exhaustion", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    const agy = setup({ onPrompt: (message, fake) => fake.respond(message.id, { stopReason: "end_turn" }) });
+    const reader: AgyStepReader = {
+      lastIndex: () => 950,
+      lastStepAfter(_dbPath, index) {
+        if (index < 961) {
+          return { index: 961, type: 17, payload: new TextEncoder().encode("NOT_FOUND (code 404): gone"), reachedModel: true };
+        }
+        return {
+          index: 962,
+          type: 17,
+          payload: new TextEncoder().encode(`RESOURCE_EXHAUSTED (code 429): Individual quota reached. {"quotaResetTimeStamp": "2026-12-02T22:29:39Z", "reason": "QUOTA_EXHAUSTED"}`),
+          reachedModel: true,
+        };
+      },
+    };
+    const session = await open(agy, { env: { HOME: dir }, stepReader: reader, outcomePollDelaysMs: [0, 0] });
+    await expect(session.runTurn({ prompt: "x" })).rejects.toMatchObject({
+      kind: "usage_limit",
+      resetAt: "2026-12-02T22:29:39Z",
+    });
+    expect(agy.prompts()).toHaveLength(2);
+    await session.close();
+  });
+
+  it("polls SQLite when step 17 commits shortly after end_turn and catches the usage limit", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    const diagnostics: string[] = [];
+    let reads = 0;
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h46m19s.\n" },
+        });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const reader: AgyStepReader = {
+      lastIndex: () => 1340,
+      lastStepAfter() {
+        reads += 1;
+        if (reads === 1) return { index: 1384, type: 132, payload: null, reachedModel: true };
+        return {
+          index: 1385,
+          type: 17,
+          payload: new TextEncoder().encode(`RESOURCE_EXHAUSTED (code 429): Individual quota reached. {"quotaResetTimeStamp": "2026-12-02T22:29:39Z", "reason": "QUOTA_EXHAUSTED"}`),
+          reachedModel: true,
+        };
+      },
+    };
+    const session = await open(agy, {
+      env: { HOME: dir },
+      stepReader: reader,
+      outcomePollDelaysMs: [1, 1],
+      onDiagnostic: (message) => diagnostics.push(message),
+    });
+    await expect(session.runTurn({ prompt: "x" })).rejects.toMatchObject({
+      kind: "usage_limit",
+      resetAt: "2026-12-02T22:29:39Z",
+    });
+    expect(reads).toBe(2);
+    expect(diagnostics.some((line) => line.includes("step 17") || line.includes("poll"))).toBe(true);
+    await session.close();
+  });
+
+  it("falls back to the streamed warning banner when SQLite ends on an incomplete step without step 17", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    const diagnostics: string[] = [];
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h46m19s.\n" },
+        });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const stuckToolReader: AgyStepReader = {
+      lastIndex: () => 1340,
+      lastStepAfter: () => ({ index: 1384, type: 132, payload: null, reachedModel: true }),
+    };
+    const session = await open(agy, {
+      env: { HOME: dir },
+      stepReader: stuckToolReader,
+      outcomePollDelaysMs: [0, 0],
+      onDiagnostic: (message) => diagnostics.push(message),
+    });
+    const error = await session.runTurn({ prompt: "x" }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AgyTurnError);
+    expect(error).toMatchObject({ kind: "usage_limit", code: "QUOTA_EXHAUSTED", retryable: true });
+    expect((error as AgyTurnError).resetAt).toBeTruthy();
+    expect(diagnostics.some((line) => line.includes("warning"))).toBe(true);
+    await session.close();
+  });
+
+  it("does not reject a quoted warning line when SQLite has no corroborating step or error", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "The log ended with:\n⚠ Individual quota reached. Resets in 2h46m19s." },
+        });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const emptyReader: AgyStepReader = { lastIndex: () => undefined, lastStepAfter: () => undefined };
+    const session = await open(agy, { env: { HOME: dir }, stepReader: emptyReader, outcomePollDelaysMs: [0, 0] });
+    await expect(session.runTurn({ prompt: "show log" })).resolves.toMatchObject({
+      exitCode: 0,
+      text: "The log ended with:\n⚠ Individual quota reached. Resets in 2h46m19s.",
+    });
+    await session.close();
+  });
+
+  it("drops late chunks buffered during 404 outcome polling before sending continue", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    let promptCount = 0;
+    let reads = 0;
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptCount += 1;
+        if (promptCount === 1) {
+          fake.respond(message.id, { stopReason: "end_turn" });
+          // Warning chunk arrives after end_turn while SQLite is polling.
+          setTimeout(() => fake.update({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "\n⚠ NOT_FOUND (code 404): gone\n" },
+          }), 2);
+          return;
+        }
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Recovered answer." } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const reader: AgyStepReader = {
+      lastIndex: () => 10,
+      lastStepAfter(_dbPath, index) {
+        if (index < 12) {
+          reads += 1;
+          if (reads === 1) return { index: 11, type: 132, payload: null, reachedModel: true };
+          return { index: 12, type: 17, payload: new TextEncoder().encode("NOT_FOUND (code 404): gone"), reachedModel: true };
+        }
+        return { index: 13, type: 15, payload: null, reachedModel: true };
+      },
+    };
+    const session = await open(agy, { env: { HOME: dir }, stepReader: reader, outcomePollDelaysMs: [15, 15] });
+    await expect(session.runTurn({ prompt: "go" })).resolves.toMatchObject({ text: "Recovered answer.", exitCode: 0 });
+    await session.close();
+  });
+
+  it("does not reject a quoted warning line when stepReader is disabled (stop-reason mode)", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "The log ended with:\n⚠ Individual quota reached. Resets in 2h46m19s." },
+        });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy, { stepReader: null });
+    await expect(session.runTurn({ prompt: "show log" })).resolves.toMatchObject({
+      exitCode: 0,
+      text: "The log ended with:\n⚠ Individual quota reached. Resets in 2h46m19s.",
+    });
+    await session.close();
+  });
+
+  it("does not falsely fail a clean step 15 turn whose prose ends with a quoted warning line", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    let reads = 0;
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Here is the exact message from the log:\n⚠ Individual quota reached. Resets in 2h46m19s." },
+        });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const reader: AgyStepReader = {
+      lastIndex: () => 10,
+      lastStepAfter() {
+        reads += 1;
+        return { index: 12, type: 15, payload: null, reachedModel: true };
+      },
+    };
+    const session = await open(agy, { env: { HOME: dir }, stepReader: reader, outcomePollDelaysMs: [0, 0] });
+    const result = await session.runTurn({ prompt: "show the log" });
+    expect(result.exitCode).toBe(0);
+    expect(result.text).toContain("Individual quota reached");
+    expect(reads).toBeGreaterThanOrEqual(1);
+    await session.close();
+  });
+
+  it("settles as aborted without retrying when cancelled during outcome polling", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ NOT_FOUND (code 404): gone\n" } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    let reads = 0;
+    const controller = new AbortController();
+    const reader: AgyStepReader = {
+      lastIndex: () => 10,
+      lastStepAfter() {
+        reads += 1;
+        if (reads === 1) {
+          setTimeout(() => controller.abort(), 5);
+          return { index: 11, type: 132, payload: null, reachedModel: true };
+        }
+        return { index: 12, type: 17, payload: new TextEncoder().encode("NOT_FOUND (code 404): gone"), reachedModel: true };
+      },
+    };
+    const session = await open(agy, { env: { HOME: dir }, stepReader: reader, outcomePollDelaysMs: [50, 50] });
+    await expect(session.runTurn({ prompt: "x", signal: controller.signal })).rejects.toBeInstanceOf(AbortError);
+    expect(agy.prompts()).toHaveLength(1);
+    await session.close();
+  });
+
+  it("does not trigger inactivityTimeoutMs during internal outcome polling, even on late updates", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    let reads = 0;
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+        // A late usage_update arriving while polling must not rearm inactivity.
+        setTimeout(() => fake.update({ sessionUpdate: "usage_update", used: 10, size: 1000 }), 5);
+      },
+    });
+    const reader: AgyStepReader = {
+      lastIndex: () => 10,
+      lastStepAfter() {
+        reads += 1;
+        if (reads < 3) return { index: 11, type: 132, payload: null, reachedModel: true };
+        return { index: 12, type: 15, payload: null, reachedModel: true };
+      },
+    };
+    const session = await open(agy, {
+      env: { HOME: dir },
+      stepReader: reader,
+      inactivityTimeoutMs: 25,
+      outcomePollDelaysMs: [20, 20],
+    });
+    await expect(session.runTurn({ prompt: "x" })).resolves.toMatchObject({ text: "done", exitCode: 0 });
+    expect(reads).toBe(3);
+    expect(session.closed).toBe(false);
+    await session.close();
+  });
+
+  it("discards failed 404 warning text and keeps appended system prompt on retry when appendCapability is false", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    let promptCount = 0;
+    const agy = setup({
+      appendCapability: false,
+      onPrompt(message, fake) {
+        promptCount += 1;
+        if (promptCount === 1) {
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ NOT_FOUND (code 404): gone\n" } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+          return;
+        }
+        // Retry finishes without streaming new assistant text.
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const reader: AgyStepReader = {
+      lastIndex: () => 950,
+      lastStepAfter(_dbPath, index) {
+        if (index < 961) {
+          return { index: 961, type: 17, payload: new TextEncoder().encode("NOT_FOUND (code 404): gone"), reachedModel: true };
+        }
+        return { index: 962, type: 15, payload: null, reachedModel: true };
+      },
+    };
+    const session = await open(agy, {
+      env: { HOME: dir },
+      appendSystemPrompt: "Be brief.",
+      stepReader: reader,
+      outcomePollDelaysMs: [0, 0],
+    });
+    const result = await session.runTurn({ prompt: "fix it" });
+    expect(result.text).toBe("");
+    expect(agy.prompts().map((p) => p.params?.prompt)).toEqual([
+      [{ type: "text", text: "Be brief.\n\nfix it" }],
+      [{ type: "text", text: "Be brief.\n\ncontinue" }],
+    ]);
+    await session.close();
+  });
+
+  it("detects a newly created step DB that appears shortly after first end_turn", async () => {
+    const dir = home();
+    let promptCount = 0;
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptCount += 1;
+        if (promptCount === 1) {
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ NOT_FOUND (code 404): gone\n" } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+          setTimeout(() => makeConversationDb(dir), 5);
+          return;
+        }
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const reader: AgyStepReader = {
+      lastIndex: () => -1,
+      lastStepAfter(_dbPath, index) {
+        if (index < 1) {
+          return { index: 1, type: 17, payload: new TextEncoder().encode("NOT_FOUND (code 404): gone"), reachedModel: true };
+        }
+        return { index: 2, type: 15, payload: null, reachedModel: true };
+      },
+    };
+    const session = await open(agy, {
+      env: { HOME: dir },
+      stepReader: reader,
+      outcomePollDelaysMs: [10, 10, 10],
+    });
+    await expect(session.runTurn({ prompt: "start" })).resolves.toMatchObject({ text: "ok", exitCode: 0 });
+    expect(agy.prompts()).toHaveLength(2);
+    await session.close();
+  });
+
+  it("skips sending the retry prompt if onDiagnostic aborts the turn", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    const controller = new AbortController();
+    const agy = setup({ onPrompt: (message, fake) => fake.respond(message.id, { stopReason: "end_turn" }) });
+    const session = await open(agy, {
+      env: { HOME: dir },
+      stepReader: stepReader({ index: 961, type: 17, text: "NOT_FOUND (code 404): gone", reachedModel: true }),
+      outcomePollDelaysMs: [0, 0],
+      onDiagnostic: (message) => {
+        if (message.includes("retrying once")) controller.abort();
+      },
+    });
+    await expect(session.runTurn({ prompt: "x", signal: controller.signal })).rejects.toBeInstanceOf(AbortError);
+    expect(agy.prompts()).toHaveLength(1);
+    await session.close();
+  });
+
+  it("keeps step 15 when a subsequent poll returns undefined and allows warning fallback after step 101", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    let reads = 0;
+    const agyClean = setup({
+      onPrompt(message, fake) {
+        fake.update({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Log line:\n⚠ Individual quota reached. Resets in 2h46m19s." },
+        });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const flakyCleanReader: AgyStepReader = {
+      lastIndex: () => 10,
+      lastStepAfter() {
+        reads += 1;
+        return reads === 1 ? { index: 12, type: 15, payload: null, reachedModel: true } : undefined;
+      },
+    };
+    const cleanSession = await open(agyClean, { env: { HOME: dir }, stepReader: flakyCleanReader, outcomePollDelaysMs: [0, 0] });
+    await expect(cleanSession.runTurn({ prompt: "show log" })).resolves.toMatchObject({ exitCode: 0 });
+    await cleanSession.close();
+
+    const agySys = setup({
+      onPrompt(message, fake) {
+        fake.update({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "\n⚠ Individual quota reached. Resets in 2h46m19s.\n" },
+        });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const sysReader = stepReader({ index: 11, type: 101, reachedModel: true });
+    const sysSession = await open(agySys, { env: { HOME: dir }, stepReader: sysReader, outcomePollDelaysMs: [0, 0] });
+    await expect(sysSession.runTurn({ prompt: "x" })).rejects.toMatchObject({ kind: "usage_limit" });
+    await sysSession.close();
+  });
+
+  it("preserves prior clean prose on a 404 retry that adds no new text, and skips retry when an indexless reader cannot refresh baseline", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    let promptCount = 0;
+    const agyProse = setup({
+      onPrompt(message, fake) {
+        promptCount += 1;
+        if (promptCount === 1) {
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Finished step 1.\n⚠ NOT_FOUND (code 404): gone\n" } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+          return;
+        }
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const proseReader: AgyStepReader = {
+      lastIndex: () => 950,
+      lastStepAfter(_dbPath, index) {
+        if (index < 961) {
+          return { index: 961, type: 17, payload: new TextEncoder().encode("NOT_FOUND (code 404): gone"), reachedModel: true };
+        }
+        return { index: 962, type: 15, payload: null, reachedModel: true };
+      },
+    };
+    const proseSession = await open(agyProse, { env: { HOME: dir }, stepReader: proseReader, outcomePollDelaysMs: [0, 0] });
+    await expect(proseSession.runTurn({ prompt: "go" })).resolves.toMatchObject({ text: "Finished step 1.", exitCode: 0 });
+    await proseSession.close();
+
+    let indexReads = 0;
+    const agyIndexless = setup({ onPrompt: (message, fake) => fake.respond(message.id, { stopReason: "end_turn" }) });
+    const indexlessReader: AgyStepReader = {
+      lastIndex() {
+        indexReads += 1;
+        return indexReads === 1 ? 10 : undefined;
+      },
+      lastStepAfter: () => ({ type: 17, payload: new TextEncoder().encode("NOT_FOUND (code 404): gone"), reachedModel: true }),
+    };
+    const indexlessSession = await open(agyIndexless, { env: { HOME: dir }, stepReader: indexlessReader, outcomePollDelaysMs: [0, 0] });
+    await expect(indexlessSession.runTurn({ prompt: "go" })).rejects.toMatchObject({ kind: "provider_error", code: "NOT_FOUND" });
+    expect(agyIndexless.prompts()).toHaveLength(1);
+    await indexlessSession.close();
   });
 
   it("falls back to the stop reason with no step reader", async () => {
