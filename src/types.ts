@@ -69,8 +69,9 @@ export interface BackgroundAgentProgress {
 }
 
 export interface BackgroundAgentInfo {
-  /** Claude task id, Codex child thread id, or the agy tool call that
-   * started the subagent. Stable within the parent turn. */
+  /** Claude task id, Codex child thread id, the agy tool call that started
+   * the subagent, or OpenCode's child session id. Stable within the parent
+   * turn. */
   id: string;
   provider: AgentProvider;
   /** Tool invocation that originally spawned the agent, when reported. */
@@ -175,7 +176,7 @@ export interface AgentCallbacks {
   onCompaction?: (info: CompactionInfo) => void;
   /** The CLI began compacting; onCompaction or onCompactionFailed ends it, or the turn settling does. */
   onCompactionStart?: (info: CompactionStartInfo) => void;
-  /** Claude only: the CLI ended a compaction without compacting (it failed, or a hook or the CLI called it off), and the turn may go on. */
+  /** Claude and OpenCode: the CLI ended a compaction without compacting (it failed, or a hook or the CLI called it off), and the turn may go on. */
   onCompactionFailed?: (info: CompactionFailureInfo) => void;
   /** Fired with the MCP servers' status at the start of each turn on a
    * long-lived session and whenever one changes during it. Each call is a
@@ -219,8 +220,8 @@ export interface RunResult {
   /** Final assistant text of the turn ("" when the CLI produced none). */
   text: string;
   exitCode: number;
-  /** Claude session id / Codex thread id / agy session id, when the CLI
-   * reported one. */
+  /** Claude session id / Codex thread id / agy or OpenCode session id, when
+   * the CLI reported one. */
   sessionId?: string;
   /** The latest context-usage snapshot of the turn, when the CLI reported any
    * token counts. Matches the final {@link AgentCallbacks.onUsage} value. */

@@ -1,6 +1,7 @@
 /**
- * Homebrew casks: which cask a CLI came from, where Homebrew publishes the
- * cask's version, and a queue that keeps two `brew` runs from overlapping.
+ * Homebrew casks and formulae: which one a CLI came from, where Homebrew
+ * publishes its version, and a queue that keeps two `brew` runs from
+ * overlapping.
  */
 import { realpath } from "node:fs/promises";
 import { resolveExecutable } from "./process.js";
@@ -17,6 +18,24 @@ export function homebrewCaskAt(path: string): HomebrewCask | null {
   const match = path.match(/^(.+)\/Caskroom\/([^/]+)\/[^/]+\//);
   if (!match) return null;
   return { cask: match[2]!, brew: `${match[1]}/bin/brew` };
+}
+
+/** A formula, and the brew of the Homebrew prefix its keg sits in. */
+export interface HomebrewFormula {
+  formula: string;
+  brew: string;
+}
+
+/** The formula a real path sits under (`<prefix>/Cellar/<formula>/<version>/...`), or null outside any Cellar. */
+export function homebrewFormulaAt(path: string): HomebrewFormula | null {
+  const match = path.match(/^(.+)\/Cellar\/([^/]+)\/[^/]+\//);
+  if (!match) return null;
+  return { formula: match[2]!, brew: `${match[1]}/bin/brew` };
+}
+
+/** The formula's entry in the API brew itself reads. Its version is under `versions.stable`. */
+export function homebrewFormulaApiUrl(formula: string): string {
+  return `https://formulae.brew.sh/api/formula/${formula}.json`;
 }
 
 /** Where an executable really lives once PATH and symlinks are followed, or null when it can't be found. */

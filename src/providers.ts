@@ -4,7 +4,7 @@
  * host policy (which turns a product allows, say) stays with the host.
  */
 
-export type AgentProvider = "claude" | "codex" | "agy";
+export type AgentProvider = "claude" | "codex" | "agy" | "opencode";
 
 /** What this library can do with one CLI. */
 export interface ProviderCapabilities {
@@ -15,9 +15,10 @@ export interface ProviderCapabilities {
   /** A run can be a throwaway fork of a session (`forkSessionId`). */
   sideFork: boolean;
   /** A session can be copied into a new one that carries on
-   * (`forkClaudeSession` / `forkCodexThread`). */
+   * (`forkClaudeSession` / `forkCodexThread` / `forkOpencodeSession`). */
   lastingFork: boolean;
-  /** A saved session can be deleted (`deleteClaudeSession`). */
+  /** A saved session can be deleted (`deleteClaudeSession` /
+   * `deleteOpencodeSession`). */
   deleteSession: boolean;
   /** `onMcpStatus` fires (on long-lived sessions). */
   mcpStatus: boolean;
@@ -29,7 +30,7 @@ export interface ProviderCapabilities {
    * (`onPermissionRequest`). */
   permissionCallback: boolean;
   /** A turn can be held read-only by the CLI (Codex's read-only sandbox,
-   * Claude's plan permission mode). */
+   * Claude's plan permission mode, OpenCode's `plan` policies). */
   readOnlyTurns: boolean;
   /** Prompts can carry local images (`imagePaths`). */
   images: boolean;
@@ -83,6 +84,20 @@ export const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<Prov
       toolHooks: false,
       permissionCallback: true,
       readOnlyTurns: false,
+      images: true,
+      failedTurn: "rejects",
+    }),
+    opencode: frozen({
+      serviceTiers: false,
+      compactionFocus: false,
+      sideFork: true,
+      lastingFork: true,
+      deleteSession: true,
+      mcpStatus: false,
+      mcpElicitation: false,
+      toolHooks: false,
+      permissionCallback: true,
+      readOnlyTurns: true,
       images: true,
       failedTurn: "rejects",
     }),

@@ -51,8 +51,31 @@ export type {
   CreateAgySessionOptions,
 } from "./agy-session.js";
 export type { AgyStepReader, AgyLastStep } from "./agy-outcome.js";
+export { runOpencode } from "./run-opencode.js";
+export type { RunOpencodeOptions } from "./run-opencode.js";
+export {
+  createOpencodeSession,
+  OPENCODE_INTERRUPT_GRACE_MS,
+  OPENCODE_REPLY_QUIET_MS,
+  OPENCODE_SUBAGENT_HOLD_MS,
+} from "./opencode-session.js";
+export type {
+  CreateOpencodeSessionOptions,
+  OpencodeCompactOptions,
+  OpencodeMcpServer,
+  OpencodePermissionCallback,
+  OpencodeSession,
+  OpencodeTurnOptions,
+} from "./opencode-session.js";
+export type { OpencodePermissionMode } from "./opencode-config.js";
+export type { AcpPermissionAnswer, AcpPermissionCallback, AcpPermissionRequest } from "./acp-permission.js";
 export { runCodex } from "./run-codex.js";
-export { AGY_STRIPPED_ENV_VARS, CLAUDE_STRIPPED_ENV_VARS, CODEX_STRIPPED_ENV_VARS } from "./process.js";
+export {
+  AGY_STRIPPED_ENV_VARS,
+  CLAUDE_STRIPPED_ENV_VARS,
+  CODEX_STRIPPED_ENV_VARS,
+  OPENCODE_STRIPPED_ENV_VARS,
+} from "./process.js";
 export type { CodexSandboxPolicy, RunCodexOptions } from "./run-codex.js";
 export { createCodexAppServerClient } from "./codex-client.js";
 export type {
@@ -78,6 +101,7 @@ export {
   AgyTurnError,
   CodexTurnError,
   MissingCliError,
+  OpencodeTurnError,
   ProviderTurnError,
   SteerRejectedError,
   TimeoutError,
@@ -85,6 +109,7 @@ export {
 } from "./errors.js";
 export type {
   AgyTurnErrorOptions,
+  OpencodeTurnErrorOptions,
   ProviderTurnErrorKind,
   ProviderTurnErrorOptions,
 } from "./errors.js";
@@ -132,6 +157,7 @@ export type {
   ModelSelection,
   ModelSelectionInput,
   ModelServiceTierOption,
+  OpencodeModelDescriptor,
 } from "./model-catalog.js";
 export { createProviderUpdateService } from "./provider-updates.js";
 export type {
@@ -151,3 +177,4 @@ export type {
 } from "./provider-updates.js";
 export type { ClaudeChannel, ClaudeInstall } from "./claude-install.js";
 export type { AgyInstall } from "./agy-release.js";
+export type { OpencodeInstall } from "./opencode-install.js";

@@ -2,7 +2,14 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createBrewQueue, homebrewCaskApiUrl, homebrewCaskAt, resolveHomebrewCask } from "../src/homebrew.js";
+import {
+  createBrewQueue,
+  homebrewCaskApiUrl,
+  homebrewCaskAt,
+  homebrewFormulaApiUrl,
+  homebrewFormulaAt,
+  resolveHomebrewCask,
+} from "../src/homebrew.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -31,6 +38,26 @@ describe("homebrewCaskAt", () => {
   it("answers null for a path outside any Caskroom", () => {
     expect(homebrewCaskAt("/Users/u/.local/share/claude/versions/2.1.330")).toBeNull();
     expect(homebrewCaskAt("/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js")).toBeNull();
+  });
+});
+
+describe("homebrewFormulaAt", () => {
+  it("reads the formula and the brew of the prefix its keg sits in", () => {
+    expect(homebrewFormulaAt("/opt/homebrew/Cellar/opencode/2.4.1/bin/opencode")).toEqual({
+      formula: "opencode",
+      brew: "/opt/homebrew/bin/brew",
+    });
+    expect(homebrewFormulaAt("/home/linuxbrew/.linuxbrew/Cellar/opencode/2.4.1/libexec/opencode")?.brew)
+      .toBe("/home/linuxbrew/.linuxbrew/bin/brew");
+  });
+
+  it("answers null outside any Cellar", () => {
+    expect(homebrewFormulaAt("/opt/homebrew/Caskroom/claude-code/2.1.323/claude")).toBeNull();
+    expect(homebrewFormulaAt("/opt/homebrew/lib/node_modules/@opencode/cli/bin/opencode")).toBeNull();
+  });
+
+  it("points at the formula API brew itself reads", () => {
+    expect(homebrewFormulaApiUrl("opencode")).toBe("https://formulae.brew.sh/api/formula/opencode.json");
   });
 });
 

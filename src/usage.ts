@@ -138,11 +138,13 @@ function claudeContextWindow(id: string): number {
  * can't be determined. Consults {@link KNOWN_CONTEXT_WINDOWS} first. Claude ids
  * resolve through {@link CLAUDE_CONTEXT_WINDOWS} (1M for any `[1m]` variant,
  * and a generation guess for models newer than the table); Codex `gpt-5.6*` /
- * other `gpt-5*` models get 372k / 272k.
+ * other `gpt-5*` models get 372k / 272k. An OpenCode `provider/` prefix is
+ * ignored.
  */
 export function contextWindowForModel(model: string | undefined): number | undefined {
   if (!model) return undefined;
-  const id = model.trim().toLowerCase();
+  // OpenCode names a model as provider/model; the window belongs to the model.
+  const id = model.trim().toLowerCase().replace(/^[a-z0-9._-]+\//, "");
   if (!id) return undefined;
   if (Object.hasOwn(KNOWN_CONTEXT_WINDOWS, id)) {
     return KNOWN_CONTEXT_WINDOWS[id];

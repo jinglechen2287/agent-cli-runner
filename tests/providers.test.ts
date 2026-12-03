@@ -19,6 +19,11 @@ describe("PROVIDER_CAPABILITIES", () => {
         mcpStatus: false, mcpElicitation: false, toolHooks: false, permissionCallback: true,
         readOnlyTurns: false, images: true, failedTurn: "rejects",
       },
+      opencode: {
+        serviceTiers: false, compactionFocus: false, sideFork: true, lastingFork: true, deleteSession: true,
+        mcpStatus: false, mcpElicitation: false, toolHooks: false, permissionCallback: true,
+        readOnlyTurns: true, images: true, failedTurn: "rejects",
+      },
     };
     expect(PROVIDER_CAPABILITIES).toEqual(expected);
   });

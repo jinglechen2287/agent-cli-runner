@@ -1,7 +1,13 @@
 import { agyManifestUrl, parseAgyManifest, resolveAgyInstall, type AgyInstall } from "./agy-release.js";
 import { resolveClaudeInstall, type ClaudeChannel, type ClaudeInstall } from "./claude-install.js";
-import { createBrewQueue, homebrewCaskApiUrl, resolveHomebrewCask } from "./homebrew.js";
+import { createBrewQueue, homebrewCaskApiUrl, homebrewFormulaApiUrl, resolveHomebrewCask } from "./homebrew.js";
 import { errorMessage, isRecord } from "./internal.js";
+import {
+  latestOpencode2,
+  OPENCODE_NPM_URL,
+  resolveOpencodeInstall,
+  type OpencodeInstall,
+} from "./opencode-install.js";
 import { childEnv, execCli, isMissingExecutable } from "./process.js";
 import type { AgentProvider } from "./providers.js";
 
@@ -79,6 +85,7 @@ export interface ProviderUpdateServiceConfig {
   claudePath?: string;
   codexPath?: string;
   agyPath?: string;
+  opencodePath?: string;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -116,6 +123,8 @@ export interface ProviderUpdateServiceDeps {
   resolveCodexInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<CodexInstall>;
   /** How the agy at this path was installed. */
   resolveAgyInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<AgyInstall>;
+  /** How the OpenCode at this path was installed. */
+  resolveOpencodeInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<OpencodeInstall>;
 }
 
 export type CodexInstall =
@@ -335,6 +344,37 @@ function jsonVersion(text: string): ParsedSemver | null {
   return isRecord(parsed) && typeof parsed.version === "string" ? parseVersion(parsed.version) : null;
 }
 
+/** The stable version of a Homebrew formula document (`versions.stable`). */
+function formulaVersion(text: string): ParsedSemver | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || !isRecord(parsed.versions)) return null;
+  const stable = parsed.versions.stable;
+  return typeof stable === "string" ? parseVersion(stable) : null;
+}
+
+/** The stable version `brew info --json=v2` reports for the first formula. */
+function localFormulaVersion(text: string): ParsedSemver | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const formula = isRecord(parsed) && Array.isArray(parsed.formulae) ? parsed.formulae[0] : undefined;
+  return isRecord(formula) ? formulaVersion(JSON.stringify(formula)) : null;
+}
+
+/** `brew info` reads local metadata, but brew is slow to start. */
+const BREW_INFO_TIMEOUT_MS = 30_000;
+
+/** The OpenCode major version this library drives. */
+const OPENCODE_MAJOR = 2;
+
 /** What Codex's doctor reports when it can't tell how it was installed, so `codex update` has nothing to run. */
 const CODEX_UNKNOWN_UPDATE_ACTION = "manual or unknown";
 
@@ -349,6 +389,7 @@ export function createProviderUpdateService(
   const claudeInstall = deps.resolveClaudeInstall ?? resolveClaudeInstall;
   const codexInstall = deps.resolveCodexInstall ?? defaultResolveCodexInstall;
   const agyInstall = deps.resolveAgyInstall ?? resolveAgyInstall;
+  const opencodeInstall = deps.resolveOpencodeInstall ?? resolveOpencodeInstall;
   const brewQueue = createBrewQueue();
 
   /** A resolver's answer, or `fallback` when it throws or rejects. */
@@ -514,6 +555,37 @@ export function createProviderUpdateService(
     return statusFromVersions({ provider: "agy", installed, latest, channel: null, checkedAt });
   }
 
+  /** The newest OpenCode 2.x an install can take: the formula's version for
+   * Homebrew, while it is still on major 2, else the npm registry's. */
+  async function latestOpencode(install: Exclude<OpencodeInstall, { kind: "unknown" }>): Promise<ParsedSemver | null> {
+    if (install.kind === "homebrew") {
+      const latest = await latestFrom(homebrewFormulaApiUrl(install.formula), formulaVersion);
+      return latest?.major === OPENCODE_MAJOR ? latest : null;
+    }
+    return latestFrom(OPENCODE_NPM_URL, (text) => {
+      const version = latestOpencode2(text);
+      return version ? parseVersion(version) : null;
+    });
+  }
+
+  /** Only OpenCode 2.x from an install this service knows how to upgrade. */
+  async function checkOpencode(checkedAt: string): Promise<ProviderUpdateStatus> {
+    const executable = executableFor("opencode");
+    const env = childEnv("opencode", baseEnv);
+    const installed = await installedVersion("opencode", executable, env, checkedAt);
+    if ("state" in installed) return installed;
+    if (installed.major !== OPENCODE_MAJOR) {
+      return unknownStatus("opencode", checkedAt, "unsupported_installation", installed.version);
+    }
+    const install = await resolved<OpencodeInstall>(() => opencodeInstall(executable, env), { kind: "unknown" });
+    if (install.kind === "unknown") {
+      return unknownStatus("opencode", checkedAt, "unsupported_installation", installed.version);
+    }
+    const latest = await latestOpencode(install);
+    if (!latest) return unknownStatus("opencode", checkedAt, "version_unavailable", installed.version);
+    return statusFromVersions({ provider: "opencode", installed, latest, channel: null, checkedAt });
+  }
+
   const check = async (provider: ProviderUpdateProvider): Promise<ProviderUpdateStatus> => {
     const checkedAt = now().toISOString();
     switch (provider) {
@@ -523,6 +595,8 @@ export function createProviderUpdateService(
         return checkCodex(checkedAt);
       case "agy":
         return checkAgy(checkedAt);
+      case "opencode":
+        return checkOpencode(checkedAt);
     }
   };
 
@@ -534,6 +608,8 @@ export function createProviderUpdateService(
         return config.codexPath ?? "codex";
       case "agy":
         return config.agyPath ?? "agy";
+      case "opencode":
+        return config.opencodePath ?? "opencode";
     }
   }
 
@@ -684,6 +760,80 @@ export function createProviderUpdateService(
     }
   }
 
+  /** OpenCode's own upgrader, pinned to the newest 2.x release and told the
+   * install's method, so it can't move to another major or the wrong copy.
+   * Homebrew installs go through the brew that owns them, refused unless
+   * brew's own metadata is on 2.x, and run without refreshing it. The version
+   * is read again afterwards, since an upgrader can exit 0 without upgrading. */
+  async function applyOpencode(executable: string, env: NodeJS.ProcessEnv): Promise<ProviderUpdateApplyResult> {
+    let command: ProviderUpdateCommandResult;
+    try {
+      command = await runCommand(executable, ["--version"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+    } catch (error) {
+      return failureFromError("opencode", executable, { args: "--version", timeoutMs: CHECK_TIMEOUT_MS }, error);
+    }
+    const installed = parseVersion(combinedOutput(command.stdout, command.stderr));
+    if (!installed || installed.major !== OPENCODE_MAJOR) {
+      return refusal(
+        "opencode",
+        "unsupported_installation",
+        `This is OpenCode ${installed?.version ?? "of an unknown version"}; this library updates OpenCode 2.x. Install it with \`npm install -g @opencode/cli\`.`,
+      );
+    }
+    const install = await resolved<OpencodeInstall>(() => opencodeInstall(executable, env), { kind: "unknown" });
+    if (install.kind === "unknown") {
+      return refusal("opencode", "install_method_unknown", "Could not tell how OpenCode was installed, so its updater was not run.");
+    }
+    let upgraded: ProviderUpdateApplyResult;
+    let expected: ParsedSemver;
+    if (install.kind === "homebrew") {
+      // brew upgrades to the version in its own metadata, which can differ
+      // from the formula API: read that, and keep brew from refreshing it.
+      let local: ParsedSemver | null = null;
+      try {
+        const info = await runCommand(install.brew, ["info", "--json=v2", install.formula], { env, timeoutMs: BREW_INFO_TIMEOUT_MS });
+        local = localFormulaVersion(info.stdout);
+      } catch (error) {
+        return failureFromError("opencode", install.brew, { args: "info", timeoutMs: BREW_INFO_TIMEOUT_MS }, error);
+      }
+      if (!local || local.major !== OPENCODE_MAJOR) {
+        return refusal(
+          "opencode",
+          "unsupported_installation",
+          `brew would install OpenCode ${local?.version ?? "of an unknown version"}; this library updates OpenCode 2.x only.`,
+        );
+      }
+      expected = local;
+      const brewEnv = { ...env, HOMEBREW_NO_AUTO_UPDATE: "1" };
+      upgraded = await brewQueue(() => runInstaller("opencode", install.brew, ["upgrade", install.formula], brewEnv));
+    } else {
+      const target = await latestOpencode(install);
+      if (!target) {
+        return { provider: "opencode", ok: false, exitCode: null, output: "", error: "Could not read the newest OpenCode 2.x release.", reason: null };
+      }
+      // OpenCode's upgrader takes an older version too: never move back.
+      if (compareVersions(installed, target) >= 0) {
+        return {
+          provider: "opencode",
+          ok: true,
+          exitCode: null,
+          output: `OpenCode ${installed.version} is already at or past ${target.version}.`,
+          error: null,
+          reason: null,
+        };
+      }
+      expected = target;
+      upgraded = await runInstaller("opencode", executable, ["upgrade", target.version, "--method", install.kind], env);
+    }
+    if (!upgraded.ok) return upgraded;
+    const after = await installedVersion("opencode", executable, env, now().toISOString());
+    if ("state" in after || compareVersions(after, expected) !== 0) {
+      const seen = "state" in after ? "no version" : after.version;
+      return { ...upgraded, ok: false, error: `OpenCode still reports ${seen} after upgrading to ${expected.version}.` };
+    }
+    return upgraded;
+  }
+
   /** `codex update` runs whatever its own install needs: npm, bun, pnpm or
    * the standalone installer. A cask is upgraded with the brew that owns it
    * instead, so a different brew earlier on PATH can't upgrade its own copy
@@ -707,6 +857,8 @@ export function createProviderUpdateService(
         return applyCodex(executable, env);
       case "agy":
         return applyAgy(executable, env);
+      case "opencode":
+        return applyOpencode(executable, env);
     }
   };
 
@@ -716,6 +868,7 @@ export function createProviderUpdateService(
       check("claude"),
       check("codex"),
       check("agy"),
+      check("opencode"),
     ]),
     apply,
   };

@@ -3,8 +3,8 @@
  * pick a model/effort: Codex models come from the app-server's `model/list`
  * API (with per-model reasoning efforts and service tiers); Claude aliases
  * and effort levels are parsed from the installed CLI's `--help`, with
- * static fallbacks when discovery is unavailable; agy models and their
- * thinking levels come from a throwaway ACP session.
+ * static fallbacks when discovery is unavailable; agy and OpenCode models
+ * and their thinking levels come from a throwaway ACP session.
  *
  * Policy stays with the host: `config.defaultEffort` names the effort a host
  * sends when a thread has none saved (advertised as each model's
@@ -13,13 +13,16 @@
  * CLI/config decide".
  */
 
+import type { AcpModelDescriptor } from "./acp-config.js";
 import { listAgyModels, type AgyDiscoveryFolders, type AgyModelDescriptor } from "./agy-models.js";
+import { listOpencodeModels, type OpencodeModelDescriptor } from "./opencode-models.js";
 import { createCodexAppServerClient } from "./codex-client.js";
 import { childEnv, execCli } from "./process.js";
 import type { AgentProvider } from "./providers.js";
 
 export type ModelCatalogProvider = AgentProvider;
 export type { AgyModelDescriptor } from "./agy-models.js";
+export type { OpencodeModelDescriptor } from "./opencode-models.js";
 
 export interface ModelEffortOption {
   id: string;
@@ -44,7 +47,15 @@ export interface ModelOption {
 
 export interface ModelCatalog {
   provider: ModelCatalogProvider;
-  source: "codex-app-server" | "codex-config" | "claude-cli" | "claude-fallback" | "agy-acp" | "agy-config";
+  source:
+    | "codex-app-server"
+    | "codex-config"
+    | "claude-cli"
+    | "claude-fallback"
+    | "agy-acp"
+    | "agy-config"
+    | "opencode-acp"
+    | "opencode-config";
   fetchedAt: string;
   supportsCustomModel: boolean;
   models: ModelOption[];
@@ -122,12 +133,18 @@ export interface ModelCatalogConfig {
   /** The catalog's only entry when agy discovery fails. Without it the
    * discovery error is thrown. */
   agyModel?: string;
+  /** OpenCode binary for ACP discovery. Defaults to "opencode" on PATH. */
+  opencodePath?: string;
+  /** The catalog's only entry when OpenCode discovery fails or lists nothing.
+   * Without it a discovery error is thrown. */
+  opencodeModel?: string;
 }
 
 export interface ModelCatalogDeps {
   listCodexModels?: (executablePath: string, cwd: string) => Promise<CodexModelDescriptor[]>;
   getClaudeCapabilities?: (executablePath: string, cwd: string) => Promise<ClaudeCliCapabilities>;
   listAgyModels?: (executablePath: string, cwd: string, folders?: AgyDiscoveryFolders) => Promise<AgyModelDescriptor[]>;
+  listOpencodeModels?: (executablePath: string, cwd: string) => Promise<OpencodeModelDescriptor[]>;
   now?: () => Date;
 }
 
@@ -252,6 +269,7 @@ export function createModelCatalogService(
   const discoverCodex = deps.listCodexModels ?? listCodexModels;
   const discoverClaude = deps.getClaudeCapabilities ?? readClaudeCliCapabilities;
   const discoverAgy = deps.listAgyModels ?? listAgyModels;
+  const discoverOpencode = deps.listOpencodeModels ?? listOpencodeModels;
   const now = deps.now ?? (() => new Date());
   const hostDefaultEffort = config.defaultEffort?.trim() || undefined;
 
@@ -339,44 +357,56 @@ export function createModelCatalogService(
     };
   };
 
-  const agyCatalog = async (cwd: string): Promise<ModelCatalog> => {
-    const configuredModel = config.agyModel?.trim() || undefined;
+  /** A catalog from an ACP agent's throwaway session: a "default" entry for
+   * the agent's own choice, then every model it lists. When discovery fails
+   * the host's configured model is the only entry; without one, the error is
+   * thrown. An empty list falls back to the configured model too; without
+   * one it is an error when `requireModels` says so, and otherwise a catalog
+   * of the "default" entry alone. */
+  const acpCatalog = async (input: {
+    provider: "agy" | "opencode";
+    agent: string;
+    source: { acp: ModelCatalog["source"]; config: ModelCatalog["source"] };
+    configuredModel: string | undefined;
+    discover: () => Promise<AcpModelDescriptor[]>;
+    requireModels?: boolean;
+  }): Promise<ModelCatalog> => {
+    const { configuredModel } = input;
     const efforts = (ids: readonly string[]): ModelEffortOption[] =>
       ids.map((effort) => ({ id: effort, label: optionLabel(effort) }));
     // The host's default wins where the model offers it, so the UI matches
-    // what a run without a saved effort sends; agy's own default otherwise.
-    const defaultEffortFor = (model: AgyModelDescriptor): string | null =>
+    // what a run without a saved effort sends; the agent's own default otherwise.
+    const defaultEffortFor = (model: AcpModelDescriptor): string | null =>
       hostDefaultEffort && model.efforts.includes(hostDefaultEffort)
         ? hostDefaultEffort
         : model.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : null;
-    let discovered: AgyModelDescriptor[];
+    const configured = (): ModelCatalog => ({
+      provider: input.provider,
+      source: input.source.config,
+      fetchedAt: now().toISOString(),
+      supportsCustomModel: false,
+      models: [{
+        id: configuredModel!,
+        label: configuredModel!,
+        description: config.configuredModelDescription ?? "Configured model",
+        efforts: efforts(hostDefaultEffort ? [hostDefaultEffort] : []),
+        serviceTiers: [],
+        defaultEffort: hostDefaultEffort ?? null,
+        isDefault: true,
+      }],
+    });
+    let discovered: AcpModelDescriptor[];
     try {
-      const folders: AgyDiscoveryFolders = {
-        ...(config.agyAppDataDir ? { appDataDir: config.agyAppDataDir } : {}),
-        ...(config.agyGeminiDir ? { geminiDir: config.agyGeminiDir } : {}),
-      };
-      discovered = Object.keys(folders).length > 0
-        ? await discoverAgy(config.agyPath ?? "agy", cwd, folders)
-        : await discoverAgy(config.agyPath ?? "agy", cwd);
+      discovered = await input.discover();
     } catch (error) {
       if (!configuredModel) throw error;
-      return {
-        provider: "agy",
-        source: "agy-config",
-        fetchedAt: now().toISOString(),
-        supportsCustomModel: false,
-        models: [{
-          id: configuredModel,
-          label: configuredModel,
-          description: config.configuredModelDescription ?? "Configured model",
-          efforts: efforts(hostDefaultEffort ? [hostDefaultEffort] : []),
-          serviceTiers: [],
-          defaultEffort: hostDefaultEffort ?? null,
-          isDefault: true,
-        }],
-      };
+      return configured();
     }
-    // Only the model agy reports as current speaks for "default".
+    if (discovered.length === 0 && configuredModel) return configured();
+    if (discovered.length === 0 && input.requireModels) {
+      throw new Error(`${input.agent} offered no models: sign in to a provider, or set a configured model`);
+    }
+    // Only the model the agent reports as current speaks for "default".
     const current = discovered.find((model) => model.isCurrent);
     const models: ModelOption[] = discovered.map((model) => ({
       id: model.id,
@@ -387,15 +417,15 @@ export function createModelCatalogService(
       isDefault: false,
     }));
     return {
-      provider: "agy",
-      source: "agy-acp",
+      provider: input.provider,
+      source: input.source.acp,
       fetchedAt: now().toISOString(),
       supportsCustomModel: false,
       models: [
         {
           id: "default",
           label: current ? `Default (${current.label})` : "Default",
-          description: "Keep the model agy selects for this account",
+          description: `Keep the model ${input.agent} selects for this account`,
           efforts: efforts(current?.efforts ?? []),
           serviceTiers: [],
           defaultEffort: current ? defaultEffortFor(current) : null,
@@ -406,6 +436,31 @@ export function createModelCatalogService(
     };
   };
 
+  const agyCatalog = (cwd: string): Promise<ModelCatalog> => {
+    const folders: AgyDiscoveryFolders = {
+      ...(config.agyAppDataDir ? { appDataDir: config.agyAppDataDir } : {}),
+      ...(config.agyGeminiDir ? { geminiDir: config.agyGeminiDir } : {}),
+    };
+    return acpCatalog({
+      provider: "agy",
+      agent: "agy",
+      source: { acp: "agy-acp", config: "agy-config" },
+      configuredModel: config.agyModel?.trim() || undefined,
+      discover: () => Object.keys(folders).length > 0
+        ? discoverAgy(config.agyPath ?? "agy", cwd, folders)
+        : discoverAgy(config.agyPath ?? "agy", cwd),
+    });
+  };
+
+  const opencodeCatalog = (cwd: string): Promise<ModelCatalog> => acpCatalog({
+    provider: "opencode",
+    agent: "OpenCode",
+    source: { acp: "opencode-acp", config: "opencode-config" },
+    configuredModel: config.opencodeModel?.trim() || undefined,
+    discover: () => discoverOpencode(config.opencodePath ?? "opencode", cwd),
+    requireModels: true,
+  });
+
   return {
     getCatalog(provider, cwd) {
       switch (provider) {
@@ -415,6 +470,8 @@ export function createModelCatalogService(
           return codexCatalog(cwd);
         case "agy":
           return agyCatalog(cwd);
+        case "opencode":
+          return opencodeCatalog(cwd);
       }
     },
 

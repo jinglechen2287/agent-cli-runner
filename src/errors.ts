@@ -116,6 +116,26 @@ export class AgyAuthError extends ProviderTurnError {
   }
 }
 
+export interface OpencodeTurnErrorOptions extends ProviderTurnErrorOptions {
+  /** The ACP stop reason the prompt ended with, when it ended with one. */
+  stopReason?: string;
+  /** The turn's last assistant prose. */
+  text?: string;
+}
+
+/** A failed OpenCode turn: a stop reason other than `end_turn`, an error
+ * OpenCode answered a request with, or a request the session refused. */
+export class OpencodeTurnError extends ProviderTurnError {
+  override name = "OpencodeTurnError";
+  readonly stopReason?: string;
+  readonly text?: string;
+  constructor(message: string, options: OpencodeTurnErrorOptions = {}) {
+    super("opencode", message, options);
+    if (options.stopReason !== undefined) this.stopReason = options.stopReason;
+    if (options.text !== undefined) this.text = options.text;
+  }
+}
+
 /** Thrown by a {@link CodexServerRequestHandler} for a method it does not
  * take: the server gets "method not found", as if nothing were registered. */
 export class UnsupportedServerRequestError extends Error {

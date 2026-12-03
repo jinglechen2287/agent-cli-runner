@@ -47,6 +47,7 @@ function makeDeps(
     resolveClaudeInstall: claudeAt(null),
     resolveCodexInstall: vi.fn(async () => ({ kind: "other" as const })),
     resolveAgyInstall: vi.fn(async () => ({ kind: "unknown" as const })),
+    resolveOpencodeInstall: vi.fn(async () => ({ kind: "unknown" as const })),
   };
 }
 
@@ -320,7 +321,7 @@ describe("provider update service", () => {
 
     const statuses = await createProviderUpdateService({}, deps).checkAll();
 
-    expect(statuses).toHaveLength(3);
+    expect(statuses).toHaveLength(4);
     expect(statuses[0]).toMatchObject({
       provider: "claude",
       state: "unknown",
@@ -331,6 +332,7 @@ describe("provider update service", () => {
       state: "current",
     });
     expect(statuses[2]).toMatchObject({ provider: "agy", state: "unknown", reason: "check_failed" });
+    expect(statuses[3]).toMatchObject({ provider: "opencode", state: "unknown", reason: "check_failed" });
   });
 
   it("applies a Codex update with the long installer timeout", async () => {
@@ -1127,6 +1129,168 @@ describe("review follow-ups", () => {
         }),
       });
       await expect(createProviderUpdateService({}, deps).check("agy")).resolves.toMatchObject({ state: "current" });
+    });
+  });
+});
+
+describe("OpenCode updates", () => {
+  const npmUrl = "https://registry.npmjs.org/@opencode/cli";
+  const formulaUrl = "https://formulae.brew.sh/api/formula/opencode.json";
+  const registry = (latest: string, versions: string[] = [latest]) =>
+    JSON.stringify({ "dist-tags": { latest }, versions: Object.fromEntries(versions.map((version) => [version, {}])) });
+  const formula = (stable: string) => JSON.stringify({ name: "opencode", versions: { stable } });
+  const install = (kind: "npm" | "curl" | "homebrew" | "unknown") => vi.fn(async () => kind === "homebrew"
+    ? { kind, formula: "opencode", brew: "/opt/homebrew/bin/brew" }
+    : { kind });
+
+  it("compares an npm install with the newest 2.x release", async () => {
+    const deps = {
+      ...makeDeps({ "opencode --version": result("opencode v2.4.3") }, { [npmUrl]: registry("3.0.0", ["2.4.3", "2.4.4", "3.0.0"]) }),
+      resolveOpencodeInstall: install("npm"),
+    };
+    await expect(createProviderUpdateService({}, deps).check("opencode")).resolves.toEqual({
+      provider: "opencode",
+      state: "update_available",
+      installedVersion: "2.4.3",
+      latestVersion: "2.4.4",
+      channel: null,
+      checkedAt: NOW.toISOString(),
+      reason: null,
+    });
+  });
+
+  it("reads a Homebrew install's version from its formula", async () => {
+    const deps = {
+      ...makeDeps({ "opencode --version": result("opencode v2.4.1") }, { [formulaUrl]: formula("2.4.1") }),
+      resolveOpencodeInstall: install("homebrew"),
+    };
+    await expect(createProviderUpdateService({}, deps).check("opencode")).resolves.toMatchObject({
+      state: "current",
+      latestVersion: "2.4.1",
+    });
+  });
+
+  it("offers nothing for OpenCode 1.x, an unknown install, or a formula past major 2", async () => {
+    const old = { ...makeDeps({ "opencode --version": result("1.19.6") }), resolveOpencodeInstall: install("npm") };
+    await expect(createProviderUpdateService({}, old).check("opencode")).resolves.toMatchObject({
+      state: "unknown",
+      reason: "unsupported_installation",
+      installedVersion: "1.19.6",
+    });
+    const unknown = { ...makeDeps({ "opencode --version": result("opencode v2.4.4") }), resolveOpencodeInstall: install("unknown") };
+    await expect(createProviderUpdateService({}, unknown).check("opencode")).resolves.toMatchObject({
+      state: "unknown",
+      reason: "unsupported_installation",
+    });
+    const brew = {
+      ...makeDeps({ "opencode --version": result("opencode v2.4.4") }, { [formulaUrl]: formula("3.0.0") }),
+      resolveOpencodeInstall: install("homebrew"),
+    };
+    await expect(createProviderUpdateService({}, brew).check("opencode")).resolves.toMatchObject({
+      state: "unknown",
+      reason: "version_unavailable",
+    });
+  });
+
+  it("upgrades to the exact 2.x release with the install's own method, then checks the version", async () => {
+    const versions = [result("opencode v2.4.3"), result("opencode v2.4.4")];
+    const deps: ProviderUpdateServiceDeps = {
+      ...makeDeps({}, { [npmUrl]: registry("2.4.4") }),
+      runCommand: vi.fn(async (executable: string, args: readonly string[]) => {
+        const key = commandKey(executable, args);
+        if (key === "opencode --version") return versions.shift()!;
+        if (key === "opencode upgrade 2.4.4 --method curl") return result("Upgraded to 2.4.4");
+        throw new Error(`Unexpected command: ${key}`);
+      }),
+      resolveOpencodeInstall: install("curl"),
+    };
+    await expect(createProviderUpdateService({}, deps).apply("opencode")).resolves.toEqual({
+      provider: "opencode",
+      ok: true,
+      exitCode: 0,
+      output: "Upgraded to 2.4.4",
+      error: null,
+      reason: null,
+    });
+    expect(deps.runCommand).toHaveBeenCalledWith("opencode", ["upgrade", "2.4.4", "--method", "curl"], expect.objectContaining({ timeoutMs: 600_000 }));
+  });
+
+  it("leaves an install at or past the newest release alone rather than downgrade it", async () => {
+    // Only --version answers: running the upgrader would fail the apply.
+    const deps: ProviderUpdateServiceDeps = {
+      ...makeDeps({}, { [npmUrl]: registry("2.4.4") }),
+      runCommand: vi.fn(async (executable: string, args: readonly string[]) => {
+        const key = commandKey(executable, args);
+        if (key === "opencode --version") return result("opencode v2.5.0");
+        throw new Error(`Unexpected command: ${key}`);
+      }),
+      resolveOpencodeInstall: install("npm"),
+    };
+    await expect(createProviderUpdateService({}, deps).apply("opencode")).resolves.toMatchObject({ ok: true, exitCode: null });
+  });
+
+  it("reports an upgrade that left the old version in place", async () => {
+    const deps: ProviderUpdateServiceDeps = {
+      ...makeDeps({
+        "opencode --version": result("opencode v2.4.3"),
+        "opencode upgrade 2.4.4 --method npm": result("done"),
+      }, { [npmUrl]: registry("2.4.4") }),
+      resolveOpencodeInstall: install("npm"),
+    };
+    await expect(createProviderUpdateService({}, deps).apply("opencode")).resolves.toMatchObject({
+      ok: false,
+      exitCode: 0,
+      error: "OpenCode still reports 2.4.3 after upgrading to 2.4.4.",
+    });
+  });
+
+  it("upgrades a Homebrew install to the version brew has, without refreshing brew first, then checks it", async () => {
+    const versions = [result("opencode v2.4.0"), result("opencode v2.4.1")];
+    const local = JSON.stringify({ formulae: [{ name: "opencode", versions: { stable: "2.4.1" } }] });
+    const brew: ProviderUpdateServiceDeps = {
+      ...makeDeps({}),
+      runCommand: vi.fn(async (executable: string, args: readonly string[]) => {
+        const key = commandKey(executable, args);
+        if (key === "opencode --version") return versions.shift()!;
+        if (key === "/opt/homebrew/bin/brew info --json=v2 opencode") return result(local);
+        if (key === "/opt/homebrew/bin/brew upgrade opencode") return result("==> Upgrading opencode");
+        throw new Error(`Unexpected command: ${key}`);
+      }),
+      resolveOpencodeInstall: install("homebrew"),
+    };
+    await expect(createProviderUpdateService({}, brew).apply("opencode")).resolves.toMatchObject({
+      ok: true,
+      output: "==> Upgrading opencode",
+    });
+    expect(brew.runCommand).toHaveBeenCalledWith(
+      "/opt/homebrew/bin/brew",
+      ["upgrade", "opencode"],
+      expect.objectContaining({ env: expect.objectContaining({ HOMEBREW_NO_AUTO_UPDATE: "1" }) }),
+    );
+  });
+
+  it("refuses a Homebrew upgrade that would leave major 2, and OpenCode 1.x and unknown installs", async () => {
+    const local = JSON.stringify({ formulae: [{ name: "opencode", versions: { stable: "3.0.0" } }] });
+    const brew = {
+      ...makeDeps({
+        "opencode --version": result("opencode v2.4.0"),
+        "/opt/homebrew/bin/brew info --json=v2 opencode": result(local),
+      }),
+      resolveOpencodeInstall: install("homebrew"),
+    };
+    await expect(createProviderUpdateService({}, brew).apply("opencode")).resolves.toMatchObject({
+      ok: false,
+      reason: "unsupported_installation",
+    });
+    const old = { ...makeDeps({ "opencode --version": result("1.19.6") }), resolveOpencodeInstall: install("npm") };
+    await expect(createProviderUpdateService({}, old).apply("opencode")).resolves.toMatchObject({
+      ok: false,
+      reason: "unsupported_installation",
+    });
+    const unknown = { ...makeDeps({ "opencode --version": result("opencode v2.4.4") }), resolveOpencodeInstall: install("unknown") };
+    await expect(createProviderUpdateService({}, unknown).apply("opencode")).resolves.toMatchObject({
+      ok: false,
+      reason: "install_method_unknown",
     });
   });
 });

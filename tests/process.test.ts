@@ -380,3 +380,17 @@ describe("childEnv for agy", () => {
     });
   });
 });
+
+describe("childEnv for opencode", () => {
+  it("strips the variables OpenCode sets in its own shells and keeps the rest", async () => {
+    const { childEnv } = await import("../src/process.js");
+    expect(childEnv("opencode", {
+      PATH: "/usr/bin",
+      OPENCODE: "1",
+      OPENCODE_CLIENT: "acp",
+      OPENCODE_SESSION_ID: "ses_parent",
+      OPENCODE_TERMINAL: "1",
+      OPENCODE_CONFIG_CONTENT: "{}",
+    })).toEqual({ PATH: "/usr/bin", OPENCODE_CONFIG_CONTENT: "{}" });
+  });
+});

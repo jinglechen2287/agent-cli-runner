@@ -31,6 +31,16 @@ export const CODEX_STRIPPED_ENV_VARS = ["CODEX_THREAD_ID"] as const;
  * started from within another agy session does not inherit its conversation. */
 export const AGY_STRIPPED_ENV_VARS = ["ANTIGRAVITY_CONVERSATION_ID"] as const;
 
+/** OpenCode sets these inside the shells it runs for its tools; stripped so
+ * an OpenCode session started from within another one does not inherit its
+ * session or client. */
+export const OPENCODE_STRIPPED_ENV_VARS = [
+  "OPENCODE",
+  "OPENCODE_CLIENT",
+  "OPENCODE_SESSION_ID",
+  "OPENCODE_TERMINAL",
+] as const;
+
 function strippedEnvVars(cli: AgentProvider): readonly string[] {
   switch (cli) {
     case "claude":
@@ -39,6 +49,8 @@ function strippedEnvVars(cli: AgentProvider): readonly string[] {
       return CODEX_STRIPPED_ENV_VARS;
     case "agy":
       return AGY_STRIPPED_ENV_VARS;
+    case "opencode":
+      return OPENCODE_STRIPPED_ENV_VARS;
   }
 }
 

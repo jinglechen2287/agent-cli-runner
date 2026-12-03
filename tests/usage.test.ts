@@ -98,3 +98,11 @@ describe("tokenUsage", () => {
     expect(tokenUsage(counts, "", 0)).toStrictEqual({ ...counts, contextWindow: 0 });
   });
 });
+
+describe("contextWindowForModel with an OpenCode provider prefix", () => {
+  it("looks the model up without its provider", () => {
+    expect(contextWindowForModel("openai/gpt-5.5")).toBe(272_000);
+    expect(contextWindowForModel("anthropic/claude-sonnet-5")).toBe(1_000_000);
+    expect(contextWindowForModel("opencode/big-pickle")).toBeUndefined();
+  });
+});

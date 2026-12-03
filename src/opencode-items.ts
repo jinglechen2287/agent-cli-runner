@@ -1,0 +1,146 @@
+/**
+ * Pure translators from OpenCode 2.x's ACP updates to this library's
+ * provider-normalized shapes: tool names and summaries, tool results, and the
+ * status of the child sessions its subagents run in.
+ */
+import { acpToolResult, type AcpToolCall } from "./acp-items.js";
+import { isRecord, normalizeSummary } from "./internal.js";
+import type { BackgroundAgentStatus, ToolResultInfo, ToolUseInfo } from "./types.js";
+
+const TOOL_NAMES: Readonly<Record<string, string>> = {
+  shell: "Bash",
+  bash: "Bash",
+  read: "Read",
+  write: "Write",
+  edit: "Edit",
+  apply_patch: "Edit",
+  patch: "Edit",
+  glob: "Glob",
+  grep: "Grep",
+  list: "LS",
+  webfetch: "WebFetch",
+  websearch: "WebSearch",
+  todowrite: "TodoWrite",
+  subagent: "Agent",
+  task: "Agent",
+};
+
+const FILE_TOOLS = new Set(["Read", "Write", "Edit"]);
+
+function input(call: AcpToolCall): Record<string, unknown> | undefined {
+  return call.rawInput ?? call.args;
+}
+
+function field(call: AcpToolCall, names: readonly string[]): unknown {
+  const values = input(call);
+  if (!values) return undefined;
+  for (const name of names) {
+    if (values[name] !== undefined) return values[name];
+  }
+  return undefined;
+}
+
+/** The provider-normalized name of an OpenCode tool. OpenCode 2 names every
+ * call; without a name, the title its first update carries is the tool's id. */
+export function opencodeToolName(call: AcpToolCall): string {
+  const name = call.name ?? call.title ?? "";
+  if (Object.hasOwn(TOOL_NAMES, name)) return TOOL_NAMES[name]!;
+  return name || "Tool";
+}
+
+function summarize(call: AcpToolCall, name: string): string | undefined {
+  switch (name) {
+    case "Bash":
+      return normalizeSummary(field(call, ["command"]));
+    case "Glob":
+    case "Grep":
+      return normalizeSummary(field(call, ["pattern"]));
+    case "WebFetch":
+      return normalizeSummary(field(call, ["url"]));
+    case "WebSearch":
+      return normalizeSummary(field(call, ["query"]));
+    case "Agent":
+      return normalizeSummary(field(call, ["description"]));
+    default:
+      break;
+  }
+  if (FILE_TOOLS.has(name) || name === "LS") {
+    return normalizeSummary(field(call, ["path", "filePath"])) ?? normalizeSummary(call.locations?.[0]?.path);
+  }
+  return undefined;
+}
+
+/** The tool use one OpenCode tool call reports. */
+export function opencodeToolUse(call: AcpToolCall): ToolUseInfo {
+  const name = opencodeToolName(call);
+  const summary = summarize(call, name);
+  const values = input(call);
+  return {
+    callId: call.toolCallId,
+    name,
+    ...(summary ? { summary } : {}),
+    ...(values ? { input: values } : {}),
+  };
+}
+
+function exitCode(output: unknown): number | undefined {
+  if (!isRecord(output)) return undefined;
+  const metadata = isRecord(output.metadata) ? output.metadata : {};
+  for (const value of [metadata.exit, metadata.exitCode, output.exitCode, output.exit_code]) {
+    if (typeof value === "number") return value;
+  }
+  return undefined;
+}
+
+/** The result of a finished OpenCode tool call, or undefined while it runs.
+ * OpenCode puts the tool's text in `content` and metadata in `rawOutput`. */
+export function opencodeToolResult(call: AcpToolCall): ToolResultInfo | undefined {
+  return acpToolResult(call, exitCode(call.rawOutput), { preferContent: true });
+}
+
+/** The shell id of a command a finished shell call left running in the
+ * background: OpenCode replies again by itself when it exits. */
+export function opencodeBackgroundShell(call: AcpToolCall): string | undefined {
+  const output = isRecord(call.rawOutput) ? call.rawOutput : {};
+  const metadata = isRecord(output.metadata) ? output.metadata : {};
+  return metadata.status === "running" && typeof metadata.shellID === "string" ? metadata.shellID : undefined;
+}
+
+/** A child session's status, in this library's background agent statuses. */
+export function opencodeAgentStatus(status: string): BackgroundAgentStatus | undefined {
+  switch (status) {
+    case "created":
+      return "pending";
+    case "running":
+      return "running";
+    case "completed":
+      return "completed";
+    case "failed":
+    case "error":
+      return "failed";
+    case "cancelled":
+    case "interrupted":
+      return "interrupted";
+    default:
+      return undefined;
+  }
+}
+
+const SESSION_ID = /\bsessionID: (ses_[A-Za-z0-9]+)/;
+
+/** The child session a finished `subagent` call says it started. */
+export function opencodeChildSessionId(call: AcpToolCall): string | undefined {
+  const texts: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === "string") texts.push(value);
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (isRecord(value)) Object.values(value).forEach(collect);
+  };
+  collect(call.content);
+  collect(call.rawOutput);
+  for (const text of texts) {
+    const match = SESSION_ID.exec(text);
+    if (match) return match[1];
+  }
+  return undefined;
+}
