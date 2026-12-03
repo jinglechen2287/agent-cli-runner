@@ -5,9 +5,26 @@
  * errors read from its step log); what it promises follows the Claude and
  * Codex sessions in this library.
  */
-import { lstat, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { join } from "node:path";
+import {
+  acpMcpServers,
+  findOption,
+  imageBlock,
+  parseConfigOptions,
+  type AcpMcpServer,
+  type ConfigOption,
+} from "./acp-config.js";
+import {
+  ACP_CANCELLED,
+  acpRejected,
+  acpSelected,
+  askAcpPermission,
+  type AcpPermissionAnswer,
+  type AcpPermissionCallback,
+  type AcpPermissionRequest,
+} from "./acp-permission.js";
 import { agyRequestError, startAgyAcp, type AgyAgentInfo } from "./agy-client.js";
 import { listAgyChildIds, readAgyChildren, type AgyChildState } from "./agy-children.js";
 import {
@@ -21,7 +38,6 @@ import {
   isTerminalToolStatus,
   mergeAgyToolCall,
   permissionOptions,
-  pickPermissionOption,
   toolOutlivesPrompt,
   type AgyPermissionOption,
   type AgyToolCall,
@@ -64,7 +80,6 @@ import type { TokenUsage } from "./usage.js";
 export const AGY_INTERRUPT_GRACE_MS = 15_000;
 const OPEN_TIMEOUT_MS = 60_000;
 const CLOSE_TIMEOUT_MS = 2_000;
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const ISOLATED_MAX_OUTPUT_CHARS = 128_000;
 /** How long a held turn or continuation waits, after agy's usage update closes
  * a reply, before deciding it ended: agy sends a usage update mid-reply too.
@@ -86,37 +101,20 @@ const LOST_AGENT_MS = 120_000;
 const OUTCOME_POLL_DELAYS_MS: readonly number[] = [25, 50, 100, 200, 400];
 /** Backoff delays when reading the initial step index before a prompt hits a transient lock. */
 const STEP_INDEX_RETRY_DELAYS_MS: readonly number[] = [50, 100];
-const IMAGE_TYPES: Readonly<Record<string, string>> = {
-  ".bmp": "image/bmp",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".png": "image/png",
-  ".webp": "image/webp",
-};
 
 /** An agy execution mode, checked against the modes the session advertises
  * (agy 1.5.13: default, accept-edits, auto, plan). */
 export type AgyMode = string;
 
 /** An MCP server for the session, in this library's shape. */
-export type AgyMcpServer =
-  | { type?: "stdio"; name: string; command: string; args?: string[]; env?: Record<string, string> }
-  | { type: "http" | "sse"; name: string; url: string; headers?: Record<string, string> };
+export type AgyMcpServer = AcpMcpServer;
 
-export interface AgyPermissionRequest {
-  /** `question`: agy's own question to the user (an `interaction_` call). */
-  kind: "approval" | "question";
-  toolCall: ToolUseInfo;
-  options: Array<{ id: string; name: string; kind: string }>;
-}
+export type AgyPermissionRequest = AcpPermissionRequest;
 
 /** An option id from the request, or "cancel". */
-export type AgyPermissionAnswer = string;
+export type AgyPermissionAnswer = AcpPermissionAnswer;
 
-export type AgyPermissionCallback = (
-  request: AgyPermissionRequest,
-  context: { signal: AbortSignal },
-) => Promise<AgyPermissionAnswer>;
+export type AgyPermissionCallback = AcpPermissionCallback;
 
 /** Callbacks for output agy produces while no turn is open. */
 export interface AgyContinuationHandlers extends AgentCallbacks {
@@ -213,47 +211,6 @@ export interface AgySession {
   close(): Promise<void>;
 }
 
-interface ConfigOption {
-  id: string;
-  category?: string;
-  currentValue?: string;
-  values: Array<{ value: string; name?: string }>;
-}
-
-function parseConfigOptions(value: unknown): ConfigOption[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value.filter(isRecord).flatMap((option) => {
-    if (typeof option.id !== "string") return [];
-    const values = Array.isArray(option.options)
-      ? option.options.filter(isRecord).flatMap((choice) => typeof choice.value === "string"
-        ? [{ value: choice.value, ...(typeof choice.name === "string" ? { name: choice.name } : {}) }]
-        : [])
-      : [];
-    return [{
-      id: option.id,
-      ...(typeof option.category === "string" ? { category: option.category } : {}),
-      ...(typeof option.currentValue === "string" ? { currentValue: option.currentValue } : {}),
-      values,
-    }];
-  });
-}
-
-function findOption(options: readonly ConfigOption[], category: string): ConfigOption | undefined {
-  return options.find((option) => option.category === category)
-    ?? options.find((option) => option.id === category);
-}
-
-function acpMcpServers(servers: readonly AgyMcpServer[]): Array<Record<string, unknown>> {
-  const pairs = (record: Record<string, string> | undefined) =>
-    Object.entries(record ?? {}).map(([name, value]) => ({ name, value }));
-  return servers.map((server) => {
-    if ("url" in server) {
-      return { type: server.type, name: server.name, url: server.url, headers: pairs(server.headers) };
-    }
-    return { name: server.name, command: server.command, args: server.args ?? [], env: pairs(server.env) };
-  });
-}
-
 /** Delete one agy session's own files under its data root. Only for a
  * session id this process created. */
 export async function removeAgySessionFiles(root: string, sessionId: string, removed = new Set<string>()): Promise<void> {
@@ -297,22 +254,9 @@ async function workspaceUntouched(cwd: string): Promise<boolean> {
   }
 }
 
-async function imageBlock(path: string): Promise<Record<string, unknown>> {
-  const mimeType = IMAGE_TYPES[extname(path).toLowerCase()];
-  if (!mimeType) {
-    throw new AgyTurnError(`agy takes bmp, jpeg, png or webp images, not ${path}`, {
-      kind: "invalid_request",
-      code: "unsupported_image",
-    });
-  }
-  const info = await stat(path);
-  if (!info.isFile()) {
-    throw new AgyTurnError(`Image ${path} is not a file`, { kind: "invalid_request", code: "unsupported_image" });
-  }
-  if (info.size > MAX_IMAGE_BYTES) {
-    throw new AgyTurnError(`Image ${path} is larger than 10 MiB`, { kind: "invalid_request", code: "image_too_large" });
-  }
-  return { type: "image", mimeType, data: (await readFile(path)).toString("base64") };
+/** An image prompt block, refused with agy's error. */
+function agyImageBlock(path: string): Promise<Record<string, unknown>> {
+  return imageBlock(path, (message, code) => new AgyTurnError(message, { kind: "invalid_request", code }));
 }
 
 type RunKind = "turn" | "compact" | "continuation";
@@ -1325,63 +1269,34 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     if (isRecord(params.update)) handleUpdate(params.update);
   });
 
-  const cancelled = { outcome: { outcome: "cancelled" } } as const;
-  const selected = (optionId: string) => ({ outcome: { outcome: "selected", optionId } });
-
   client.onServerRequest(async (request) => {
     if (request.method !== "session/request_permission") {
       throw new UnsupportedServerRequestError(request.method);
     }
     const params = isRecord(request.params) ? request.params : {};
-    if (params.sessionId !== sessionId || isolated) return cancelled;
+    if (params.sessionId !== sessionId || isolated) return ACP_CANCELLED;
     const choices: AgyPermissionOption[] = permissionOptions(params.options);
     const update = isRecord(params.toolCall) ? params.toolCall : {};
     const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : "";
     const merged = mergeAgyToolCall(toolCalls.get(toolCallId), update);
     if (merged) toolCalls.set(toolCallId, merged);
     const kind: AgyPermissionRequest["kind"] = toolCallId.startsWith("interaction_") ? "question" : "approval";
-    const reject = (): unknown => {
-      if (kind === "question") return cancelled;
-      const id = pickPermissionOption(choices, "reject_once");
-      return id ? selected(id) : cancelled;
-    };
 
     if (kind === "approval" && options.dangerouslySkipPermissions) {
       const id = choices.find((choice) => choice.kind === "allow_once")?.optionId;
-      return id ? selected(id) : cancelled;
+      return id ? acpSelected(id) : ACP_CANCELLED;
     }
     const target = run ?? startContinuation("permission");
     // Nobody is there to answer a request that arrives between turns.
-    if (!target) return cancelled;
+    if (!target) return ACP_CANCELLED;
     const callback = target.callbacks.onPermissionRequest;
-    if (!callback || !merged) return reject();
+    if (!callback || !merged) return acpRejected(kind, choices);
 
     pendingPermissions += 1;
-    const answered = new AbortController();
-    const fire = () => answered.abort();
-    target.ended.signal.addEventListener("abort", fire, { once: true });
     try {
-      const answer = await new Promise<string | undefined>((resolve) => {
-        answered.signal.addEventListener("abort", () => resolve(undefined), { once: true });
-        if (target.ended.signal.aborted) {
-          resolve(undefined);
-          return;
-        }
-        Promise.resolve()
-          .then(() => callback({
-            kind,
-            toolCall: agyToolUse(merged),
-            options: choices.map((choice) => ({ id: choice.optionId, name: choice.name ?? choice.optionId, kind: choice.kind ?? "" })),
-          }, { signal: answered.signal }))
-          .then((value) => resolve(value), () => resolve(undefined));
-      });
-      if (answered.signal.aborted) return cancelled;
-      if (answer === undefined) return reject();
-      if (answer === "cancel") return cancelled;
-      return choices.some((choice) => choice.optionId === answer) ? selected(answer) : cancelled;
+      return await askAcpPermission({ kind, toolCall: agyToolUse(merged), choices, callback, ended: target.ended.signal });
     } finally {
       pendingPermissions -= 1;
-      target.ended.signal.removeEventListener("abort", fire);
       if (run === target) armInactivity();
     }
   });
@@ -1613,7 +1528,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         if (!isRecord(prompt) || prompt.image !== true) {
           throw new AgyTurnError("This agy takes no images", { kind: "unsupported", code: "images_unsupported" });
         }
-        for (const path of turnOptions.imagePaths) blocks.push(await imageBlock(path));
+        for (const path of turnOptions.imagePaths) blocks.push(await agyImageBlock(path));
       }
       if (kind === "compact" && lastUsage) target.usedBefore = lastUsage.contextTokens;
       await recordStepIndex(target);
