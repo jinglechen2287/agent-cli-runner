@@ -394,3 +394,17 @@ describe("childEnv for opencode", () => {
     })).toEqual({ PATH: "/usr/bin", OPENCODE_CONFIG_CONTENT: "{}" });
   });
 });
+
+describe("childEnv for hermes", () => {
+  it("strips what the Hermes gateway sets for its tool shells, and keeps HERMES_HOME", async () => {
+    const { childEnv } = await import("../src/process.js");
+    expect(childEnv("hermes", {
+      PATH: "/usr/bin",
+      HERMES_HOME: "/Users/me/.hermes/profiles/work",
+      HERMES_SESSION_ID: "local-parent",
+      HERMES_QUIET: "1",
+      HERMES_AGENT: "true",
+      HERMES_GATEWAY_SESSION: "1",
+    })).toEqual({ PATH: "/usr/bin", HERMES_HOME: "/Users/me/.hermes/profiles/work" });
+  });
+});

@@ -3,6 +3,7 @@ import {
   AgyAuthError,
   AgyTurnError,
   CodexTurnError,
+  HermesTurnError,
   ProviderTurnError,
 } from "../src/index.js";
 
@@ -39,5 +40,14 @@ describe("ProviderTurnError", () => {
     const auth = new AgyAuthError("sign in", { code: -32000, url: "https://accounts.example" });
     expect(auth).toBeInstanceOf(ProviderTurnError);
     expect(auth).toMatchObject({ provider: "agy", kind: "auth_required", code: -32000, url: "https://accounts.example" });
+  });
+});
+
+describe("HermesTurnError", () => {
+  it("is a ProviderTurnError for hermes that keeps the session, stop reason and text", () => {
+    const error = new HermesTurnError("lost", { code: "turn_outcome_unknown", sessionId: "local-1", text: "partial", stopReason: "cancelled" });
+    expect(error).toBeInstanceOf(ProviderTurnError);
+    expect(error.name).toBe("HermesTurnError");
+    expect(error).toMatchObject({ provider: "hermes", kind: "provider_error", retryable: false, code: "turn_outcome_unknown", sessionId: "local-1", text: "partial", stopReason: "cancelled" });
   });
 });

@@ -11,6 +11,9 @@ export interface AcpPermissionRequest {
   kind: "approval" | "question";
   toolCall: ToolUseInfo;
   options: Array<{ id: string; name: string; kind: string }>;
+  /** The files the request is about (its locations and diff targets), when
+   * the provider reports them. */
+  paths?: string[];
 }
 
 /** An option id from the request, or "cancel". */
@@ -42,6 +45,8 @@ export interface AskAcpPermissionInput {
   toolCall: ToolUseInfo;
   choices: readonly AcpPermissionOption[];
   callback?: AcpPermissionCallback;
+  /** See {@link AcpPermissionRequest.paths}. */
+  paths?: string[];
   /** Fires when the answer stops mattering (the turn ended): the request is
    * cancelled and a late answer ignored. */
   ended: AbortSignal;
@@ -69,6 +74,7 @@ export async function askAcpPermission(input: AskAcpPermissionInput): Promise<un
           kind,
           toolCall: input.toolCall,
           options: choices.map((choice) => ({ id: choice.optionId, name: choice.name ?? choice.optionId, kind: choice.kind ?? "" })),
+          ...(input.paths ? { paths: input.paths } : {}),
         }, { signal: answered.signal }))
         .then((value) => resolve(value), () => resolve(undefined));
     });

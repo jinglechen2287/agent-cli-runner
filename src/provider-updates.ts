@@ -10,6 +10,12 @@ import {
 } from "./opencode-install.js";
 import { childEnv, execCli, isMissingExecutable } from "./process.js";
 import type { AgentProvider } from "./providers.js";
+import {
+  parseHermesInstall,
+  parseHermesUpdateCheck,
+  parseHermesVersion,
+  type HermesInstall,
+} from "./hermes-install.js";
 
 const CHECK_TIMEOUT_MS = 5_000;
 // Doctor checks the whole installation, including network and database health.
@@ -86,6 +92,7 @@ export interface ProviderUpdateServiceConfig {
   codexPath?: string;
   agyPath?: string;
   opencodePath?: string;
+  hermesPath?: string;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -126,6 +133,16 @@ export interface ProviderUpdateServiceDeps {
   /** How the OpenCode at this path was installed. */
   resolveOpencodeInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<OpencodeInstall>;
 }
+
+/** How Hermes updates take: its own updater for git installs; Docker, Nix
+ * and Termux installs belong to those managers. */
+const HERMES_MANAGED_UPDATE: Readonly<Record<string, string>> = {
+  docker: "docker pull nousresearch/hermes-agent:latest",
+  apt: "pkg upgrade hermes-agent",
+  nix: "your Nix configuration",
+  nixos: "your NixOS configuration",
+  "home-manager": "your Home Manager configuration",
+};
 
 export type CodexInstall =
   | { kind: "homebrew"; cask: string; brew: string }
@@ -586,6 +603,64 @@ export function createProviderUpdateService(
     return statusFromVersions({ provider: "opencode", installed, latest, channel: null, checkedAt });
   }
 
+  /** Hermes's version, from `hermes acp --version`'s bare number. */
+  async function hermesVersion(executable: string, env: NodeJS.ProcessEnv, checkedAt: string): Promise<ParsedSemver | ProviderUpdateStatus> {
+    let command: ProviderUpdateCommandResult;
+    try {
+      command = await runCommand(executable, ["acp", "--version"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+    } catch (error) {
+      if (isMissingExecutable(error)) return status("hermes", checkedAt, { state: "not_installed", reason: "cli_not_found" });
+      return unknownStatus("hermes", checkedAt, "check_failed");
+    }
+    // A failed command's output proves nothing, whatever version it prints.
+    if (command.exitCode !== 0) return unknownStatus("hermes", checkedAt, "check_failed");
+    const version = parseHermesVersion(combinedOutput(command.stdout, command.stderr));
+    return (version && parseVersion(version)) || unknownStatus("hermes", checkedAt, "version_unavailable");
+  }
+
+  async function hermesInstall(executable: string, env: NodeJS.ProcessEnv): Promise<HermesInstall> {
+    try {
+      const command = await runCommand(executable, ["--version"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+      if (command.exitCode !== 0) return { kind: "unknown" };
+      return parseHermesInstall(combinedOutput(command.stdout, command.stderr));
+    } catch {
+      return { kind: "unknown" };
+    }
+  }
+
+  /** Hermes decides its own update target (its channel, or a hold for the
+   * gateway runtime), so its `update --check` answer is the one reported. */
+  async function checkHermes(checkedAt: string): Promise<ProviderUpdateStatus> {
+    const executable = executableFor("hermes");
+    const env = childEnv("hermes", baseEnv);
+    const installed = await hermesVersion(executable, env, checkedAt);
+    if ("state" in installed) return installed;
+    const install = await hermesInstall(executable, env);
+    // An install method that can't be read is a failed check, not a known
+    // install this service won't update.
+    if (install.kind === "unknown") return unknownStatus("hermes", checkedAt, "check_failed", installed.version);
+    if (install.kind !== "git") return unknownStatus("hermes", checkedAt, "unsupported_installation", installed.version);
+    let command: ProviderUpdateCommandResult;
+    try {
+      command = await runCommand(executable, ["update", "--check"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+    } catch {
+      return unknownStatus("hermes", checkedAt, "check_failed", installed.version);
+    }
+    if (command.exitCode === 2) return unknownStatus("hermes", checkedAt, "unsupported_installation", installed.version);
+    if (command.exitCode !== 0) return unknownStatus("hermes", checkedAt, "check_failed", installed.version);
+    const decided = parseHermesUpdateCheck(combinedOutput(command.stdout, command.stderr));
+    if (decided.state === "unknown") return unknownStatus("hermes", checkedAt, "version_unavailable", installed.version);
+    // A checkout past its channel's release has nothing to update to.
+    const state = decided.state === "ahead" ? "current" : decided.state;
+    return status("hermes", checkedAt, {
+      state,
+      installedVersion: installed.version,
+      latestVersion: decided.latest ?? (state === "current" ? installed.version : null),
+      channel: decided.channel === "stable" ? "stable" : null,
+      reason: null,
+    });
+  }
+
   const check = async (provider: ProviderUpdateProvider): Promise<ProviderUpdateStatus> => {
     const checkedAt = now().toISOString();
     switch (provider) {
@@ -597,6 +672,8 @@ export function createProviderUpdateService(
         return checkAgy(checkedAt);
       case "opencode":
         return checkOpencode(checkedAt);
+      case "hermes":
+        return checkHermes(checkedAt);
     }
   };
 
@@ -610,6 +687,8 @@ export function createProviderUpdateService(
         return config.agyPath ?? "agy";
       case "opencode":
         return config.opencodePath ?? "opencode";
+      case "hermes":
+        return config.hermesPath ?? "hermes";
     }
   }
 
@@ -834,6 +913,82 @@ export function createProviderUpdateService(
     return upgraded;
   }
 
+  /** `hermes update --yes` for a git install: Hermes moves to the target its
+   * own check names and restarts its gateway, which ends running Hermes turns.
+   * The version is read again afterwards, since it can exit 0 without moving. */
+  async function applyHermes(executable: string, env: NodeJS.ProcessEnv): Promise<ProviderUpdateApplyResult> {
+    let probe: ProviderUpdateCommandResult;
+    try {
+      probe = await runCommand(executable, ["--version"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+    } catch (error) {
+      return failureFromError("hermes", executable, { args: "--version", timeoutMs: CHECK_TIMEOUT_MS }, error);
+    }
+    const install: HermesInstall = probe.exitCode === 0 ? parseHermesInstall(combinedOutput(probe.stdout, probe.stderr)) : { kind: "unknown" };
+    if (install.kind === "unknown") {
+      return refusal("hermes", "install_method_unknown", "Could not tell how Hermes was installed, so its updater was not run.");
+    }
+    if (install.kind === "managed") {
+      const how = HERMES_MANAGED_UPDATE[install.method] ?? "its package manager";
+      return refusal("hermes", "unsupported_installation", `Hermes was installed with ${install.method}; update it with ${how}.`);
+    }
+    // Hermes's own verdict decides whether its updater runs: one that can't
+    // be read could hide a move back to an older release.
+    let decided: ProviderUpdateCommandResult;
+    try {
+      decided = await runCommand(executable, ["update", "--check"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+    } catch (error) {
+      return failureFromError("hermes", executable, { args: "update --check", timeoutMs: CHECK_TIMEOUT_MS }, error);
+    }
+    const checkOutput = combinedOutput(decided.stdout, decided.stderr);
+    if (decided.exitCode === 2) {
+      return refusal("hermes", "unsupported_installation", "Hermes says this install is updated by its package manager, not `hermes update`.", checkOutput);
+    }
+    const parsed = decided.exitCode === 0 ? parseHermesUpdateCheck(checkOutput) : { state: "unknown" as const };
+    if (parsed.state === "unknown") {
+      return {
+        provider: "hermes",
+        ok: false,
+        exitCode: decided.exitCode,
+        output: checkOutput,
+        error: "Could not read Hermes's update check, so its updater was not run.",
+        reason: null,
+      };
+    }
+    if (parsed.state === "ahead") {
+      return refusal(
+        "hermes",
+        "unsupported_installation",
+        `This Hermes checkout is newer than the ${parsed.latest ? `v${parsed.latest} ` : ""}release its channel selects, and \`hermes update\` would move it back, so it was not run.`,
+        checkOutput,
+      );
+    }
+    // Nothing to install: running the updater would only restart the gateway.
+    if (parsed.state === "current") {
+      return { provider: "hermes", ok: true, exitCode: null, output: checkOutput, error: null, reason: null };
+    }
+    const target = parsed.latest;
+    const upgraded = await runInstaller("hermes", executable, ["update", "--yes"], env);
+    if (!upgraded.ok) return upgraded;
+    if (!target) {
+      // A branch channel names no version: Hermes's own check must now say
+      // there is nothing left to take.
+      try {
+        const again = await runCommand(executable, ["update", "--check"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+        if (again.exitCode === 0 && parseHermesUpdateCheck(combinedOutput(again.stdout, again.stderr)).state === "current") return upgraded;
+      } catch {
+        // Falls through to the failure below.
+      }
+      return { ...upgraded, ok: false, error: "Hermes's update check still reports an update after `hermes update`." };
+    }
+    const after = await hermesVersion(executable, env, now().toISOString());
+    const expected = parseVersion(target);
+    if ("state" in after || !expected || compareVersions(after, expected) < 0) {
+      const seen = "state" in after ? "no version" : after.version;
+      return { ...upgraded, ok: false, error: `Hermes still reports ${seen} after updating to ${target}.` };
+    }
+    return upgraded;
+  }
+
   /** `codex update` runs whatever its own install needs: npm, bun, pnpm or
    * the standalone installer. A cask is upgraded with the brew that owns it
    * instead, so a different brew earlier on PATH can't upgrade its own copy
@@ -859,6 +1014,8 @@ export function createProviderUpdateService(
         return applyAgy(executable, env);
       case "opencode":
         return applyOpencode(executable, env);
+      case "hermes":
+        return applyHermes(executable, env);
     }
   };
 
@@ -869,6 +1026,7 @@ export function createProviderUpdateService(
       check("codex"),
       check("agy"),
       check("opencode"),
+      check("hermes"),
     ]),
     apply,
   };

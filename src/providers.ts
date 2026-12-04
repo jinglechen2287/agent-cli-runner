@@ -4,7 +4,7 @@
  * host policy (which turns a product allows, say) stays with the host.
  */
 
-export type AgentProvider = "claude" | "codex" | "agy" | "opencode";
+export type AgentProvider = "claude" | "codex" | "agy" | "opencode" | "hermes";
 
 /** What this library can do with one CLI. */
 export interface ProviderCapabilities {
@@ -15,10 +15,11 @@ export interface ProviderCapabilities {
   /** A run can be a throwaway fork of a session (`forkSessionId`). */
   sideFork: boolean;
   /** A session can be copied into a new one that carries on
-   * (`forkClaudeSession` / `forkCodexThread` / `forkOpencodeSession`). */
+   * (`forkClaudeSession` / `forkCodexThread` / `forkOpencodeSession` /
+   * `forkHermesSession`). */
   lastingFork: boolean;
   /** A saved session can be deleted (`deleteClaudeSession` /
-   * `deleteOpencodeSession`). */
+   * `deleteOpencodeSession` / `deleteHermesSession`). */
   deleteSession: boolean;
   /** `onMcpStatus` fires (on long-lived sessions). */
   mcpStatus: boolean;
@@ -98,6 +99,20 @@ export const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<Prov
       toolHooks: false,
       permissionCallback: true,
       readOnlyTurns: true,
+      images: true,
+      failedTurn: "rejects",
+    }),
+    hermes: frozen({
+      serviceTiers: true,
+      compactionFocus: true,
+      sideFork: true,
+      lastingFork: true,
+      deleteSession: true,
+      mcpStatus: false,
+      mcpElicitation: true,
+      toolHooks: false,
+      permissionCallback: true,
+      readOnlyTurns: false,
       images: true,
       failedTurn: "rejects",
     }),

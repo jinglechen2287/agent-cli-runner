@@ -3,8 +3,8 @@
  * pick a model/effort: Codex models come from the app-server's `model/list`
  * API (with per-model reasoning efforts and service tiers); Claude aliases
  * and effort levels are parsed from the installed CLI's `--help`, with
- * static fallbacks when discovery is unavailable; agy and OpenCode models
- * and their thinking levels come from a throwaway ACP session.
+ * static fallbacks when discovery is unavailable; agy, OpenCode and Hermes
+ * models and their thinking levels come from a throwaway ACP session.
  *
  * Policy stays with the host: `config.defaultEffort` names the effort a host
  * sends when a thread has none saved (advertised as each model's
@@ -16,6 +16,7 @@
 import type { AcpModelDescriptor } from "./acp-config.js";
 import { listAgyModels, type AgyDiscoveryFolders, type AgyModelDescriptor } from "./agy-models.js";
 import { listOpencodeModels, type OpencodeModelDescriptor } from "./opencode-models.js";
+import { listHermesModels, type HermesModelDescriptor, type ListHermesModelsOptions } from "./hermes-models.js";
 import { createCodexAppServerClient } from "./codex-client.js";
 import { childEnv, execCli } from "./process.js";
 import type { AgentProvider } from "./providers.js";
@@ -23,6 +24,7 @@ import type { AgentProvider } from "./providers.js";
 export type ModelCatalogProvider = AgentProvider;
 export type { AgyModelDescriptor } from "./agy-models.js";
 export type { OpencodeModelDescriptor } from "./opencode-models.js";
+export type { HermesModelDescriptor } from "./hermes-models.js";
 
 export interface ModelEffortOption {
   id: string;
@@ -55,7 +57,9 @@ export interface ModelCatalog {
     | "agy-acp"
     | "agy-config"
     | "opencode-acp"
-    | "opencode-config";
+    | "opencode-config"
+    | "hermes-acp"
+    | "hermes-config";
   fetchedAt: string;
   supportsCustomModel: boolean;
   models: ModelOption[];
@@ -138,6 +142,13 @@ export interface ModelCatalogConfig {
   /** The catalog's only entry when OpenCode discovery fails or lists nothing.
    * Without it a discovery error is thrown. */
   opencodeModel?: string;
+  /** Hermes binary for ACP discovery. Defaults to "hermes" on PATH. */
+  hermesPath?: string;
+  /** The Hermes profile to list, so the catalog matches the host's sessions. */
+  hermesProfile?: string;
+  /** The catalog's only entry when Hermes discovery fails or lists nothing.
+   * Without it a discovery error is thrown. */
+  hermesModel?: string;
 }
 
 export interface ModelCatalogDeps {
@@ -145,6 +156,7 @@ export interface ModelCatalogDeps {
   getClaudeCapabilities?: (executablePath: string, cwd: string) => Promise<ClaudeCliCapabilities>;
   listAgyModels?: (executablePath: string, cwd: string, folders?: AgyDiscoveryFolders) => Promise<AgyModelDescriptor[]>;
   listOpencodeModels?: (executablePath: string, cwd: string) => Promise<OpencodeModelDescriptor[]>;
+  listHermesModels?: (executablePath: string, cwd: string, options?: ListHermesModelsOptions) => Promise<HermesModelDescriptor[]>;
   now?: () => Date;
 }
 
@@ -270,6 +282,7 @@ export function createModelCatalogService(
   const discoverClaude = deps.getClaudeCapabilities ?? readClaudeCliCapabilities;
   const discoverAgy = deps.listAgyModels ?? listAgyModels;
   const discoverOpencode = deps.listOpencodeModels ?? listOpencodeModels;
+  const discoverHermes = deps.listHermesModels ?? listHermesModels;
   const now = deps.now ?? (() => new Date());
   const hostDefaultEffort = config.defaultEffort?.trim() || undefined;
 
@@ -364,16 +377,20 @@ export function createModelCatalogService(
    * one it is an error when `requireModels` says so, and otherwise a catalog
    * of the "default" entry alone. */
   const acpCatalog = async (input: {
-    provider: "agy" | "opencode";
+    provider: "agy" | "opencode" | "hermes";
     agent: string;
     source: { acp: ModelCatalog["source"]; config: ModelCatalog["source"] };
     configuredModel: string | undefined;
     discover: () => Promise<AcpModelDescriptor[]>;
     requireModels?: boolean;
+    /** The agent takes a model it did not list. */
+    customModels?: boolean;
   }): Promise<ModelCatalog> => {
     const { configuredModel } = input;
     const efforts = (ids: readonly string[]): ModelEffortOption[] =>
       ids.map((effort) => ({ id: effort, label: optionLabel(effort) }));
+    const tiers = (model: AcpModelDescriptor | undefined): ModelServiceTierOption[] =>
+      (model?.serviceTiers ?? []).map((tier) => ({ id: tier, name: optionLabel(tier), description: "" }));
     // The host's default wins where the model offers it, so the UI matches
     // what a run without a saved effort sends; the agent's own default otherwise.
     const defaultEffortFor = (model: AcpModelDescriptor): string | null =>
@@ -412,7 +429,7 @@ export function createModelCatalogService(
       id: model.id,
       label: model.label,
       efforts: efforts(model.efforts),
-      serviceTiers: [],
+      serviceTiers: tiers(model),
       defaultEffort: defaultEffortFor(model),
       isDefault: false,
     }));
@@ -420,14 +437,14 @@ export function createModelCatalogService(
       provider: input.provider,
       source: input.source.acp,
       fetchedAt: now().toISOString(),
-      supportsCustomModel: false,
+      supportsCustomModel: input.customModels === true,
       models: [
         {
           id: "default",
           label: current ? `Default (${current.label})` : "Default",
           description: `Keep the model ${input.agent} selects for this account`,
           efforts: efforts(current?.efforts ?? []),
-          serviceTiers: [],
+          serviceTiers: tiers(current),
           defaultEffort: current ? defaultEffortFor(current) : null,
           isDefault: true,
         },
@@ -461,6 +478,21 @@ export function createModelCatalogService(
     requireModels: true,
   });
 
+  const hermesCatalog = (cwd: string): Promise<ModelCatalog> => acpCatalog({
+    provider: "hermes",
+    agent: "Hermes",
+    source: { acp: "hermes-acp", config: "hermes-config" },
+    configuredModel: config.hermesModel?.trim() || undefined,
+    discover: () => discoverHermes(
+      config.hermesPath ?? "hermes",
+      cwd,
+      config.hermesProfile !== undefined ? { profile: config.hermesProfile } : {},
+    ),
+    requireModels: true,
+    // Hermes switches to any `provider:model` it can resolve.
+    customModels: true,
+  });
+
   return {
     getCatalog(provider, cwd) {
       switch (provider) {
@@ -472,6 +504,8 @@ export function createModelCatalogService(
           return agyCatalog(cwd);
         case "opencode":
           return opencodeCatalog(cwd);
+        case "hermes":
+          return hermesCatalog(cwd);
       }
     },
 

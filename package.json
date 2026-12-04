@@ -1,7 +1,7 @@
 {
   "name": "agent-cli-runner",
-  "version": "0.9.0",
-  "description": "Stream Claude Code, Codex app-server, the Antigravity CLI (agy) and OpenCode from Node or Bun: session resume, tools, usage, and abort/timeout handling.",
+  "version": "0.10.0",
+  "description": "Stream Claude Code, Codex app-server, the Antigravity CLI (agy), OpenCode and Hermes Agent from Node or Bun: session resume, tools, usage, and abort/timeout handling.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -37,6 +37,7 @@
     "agy",
     "antigravity",
     "opencode",
+    "hermes",
     "acp"
   ],
   "license": "MIT",

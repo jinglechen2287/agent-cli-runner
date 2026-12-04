@@ -70,12 +70,31 @@ export type {
 export type { OpencodePermissionMode } from "./opencode-config.js";
 export { deleteOpencodeSession, forkOpencodeSession } from "./opencode-fork.js";
 export type { OpencodeSessionToolOptions } from "./opencode-fork.js";
+export { runHermes } from "./run-hermes.js";
+export type { RunHermesOptions } from "./run-hermes.js";
+export { createHermesSession, HERMES_INTERRUPT_GRACE_MS, HERMES_REPLY_QUIET_MS } from "./hermes-session.js";
+export type {
+  CreateHermesSessionOptions,
+  HermesCompactOptions,
+  HermesContinuationHandlers,
+  HermesMcpServer,
+  HermesMode,
+  HermesPermissionCallback,
+  HermesSession,
+  HermesTurnOptions,
+} from "./hermes-session.js";
+export { deleteHermesSession, forkHermesSession } from "./hermes-sessions.js";
+export type { HermesExec, HermesSessionToolOptions } from "./hermes-sessions.js";
+export { HERMES_MIN_VERSION } from "./hermes-client.js";
+export { listHermesModels } from "./hermes-models.js";
+export type { ListHermesModelsOptions } from "./hermes-models.js";
 export type { AcpPermissionAnswer, AcpPermissionCallback, AcpPermissionRequest } from "./acp-permission.js";
 export { runCodex } from "./run-codex.js";
 export {
   AGY_STRIPPED_ENV_VARS,
   CLAUDE_STRIPPED_ENV_VARS,
   CODEX_STRIPPED_ENV_VARS,
+  HERMES_STRIPPED_ENV_VARS,
   OPENCODE_STRIPPED_ENV_VARS,
 } from "./process.js";
 export type { CodexSandboxPolicy, RunCodexOptions } from "./run-codex.js";
@@ -102,6 +121,7 @@ export {
   AgyAuthError,
   AgyTurnError,
   CodexTurnError,
+  HermesTurnError,
   MissingCliError,
   OpencodeTurnError,
   ProviderTurnError,
@@ -111,6 +131,7 @@ export {
 } from "./errors.js";
 export type {
   AgyTurnErrorOptions,
+  HermesTurnErrorOptions,
   OpencodeTurnErrorOptions,
   ProviderTurnErrorKind,
   ProviderTurnErrorOptions,
@@ -159,6 +180,7 @@ export type {
   ModelSelection,
   ModelSelectionInput,
   ModelServiceTierOption,
+  HermesModelDescriptor,
   OpencodeModelDescriptor,
 } from "./model-catalog.js";
 export { createProviderUpdateService } from "./provider-updates.js";
@@ -180,3 +202,4 @@ export type {
 export type { ClaudeChannel, ClaudeInstall } from "./claude-install.js";
 export type { AgyInstall } from "./agy-release.js";
 export type { OpencodeInstall } from "./opencode-install.js";
+export type { HermesInstall } from "./hermes-install.js";
