@@ -798,10 +798,10 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
       }
       if (isSubagent && merged.status !== "failed") linkCall(owner, id);
     }
-    // OpenCode's pending update has no arguments yet; report the use once
-    // they arrive, or once the call is under way or over without them.
-    const argumentsArrived = Object.keys(merged.rawInput ?? merged.args ?? {}).length > 0
-      || (merged.status !== undefined && merged.status !== "pending");
+    // OpenCode's pending update carries only some arguments (2.4.4 sends a
+    // shell call's cwd before its command), so the use waits until the call
+    // is under way or over, when its arguments are complete.
+    const argumentsArrived = merged.status !== undefined && merged.status !== "pending";
     if (!target.toolUses.has(id) && argumentsArrived) {
       target.toolUses.add(id);
       const use = opencodeToolUse(merged);

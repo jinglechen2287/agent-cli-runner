@@ -77,8 +77,9 @@ describe("OpenCode session turns", () => {
       onPrompt(message, fake) {
         fake.update({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Let me " } });
         fake.update({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "look." } });
-        fake.update({ sessionUpdate: "tool_call", toolCallId: "call_1", name: "shell", title: "shell", kind: "execute", status: "pending", rawInput: {} });
-        fake.update({ sessionUpdate: "tool_call_update", toolCallId: "call_1", status: "in_progress", title: "ls", rawInput: { command: "ls" } });
+        // OpenCode 2.4.4's pending update already carries the folder, but not the command yet.
+        fake.update({ sessionUpdate: "tool_call", toolCallId: "call_1", name: "shell", title: "shell", kind: "execute", status: "pending", rawInput: { cwd: "/tmp/project" } });
+        fake.update({ sessionUpdate: "tool_call_update", toolCallId: "call_1", status: "in_progress", title: "ls", rawInput: { command: "ls", cwd: "/tmp/project" } });
         fake.update({ sessionUpdate: "tool_call_update", toolCallId: "call_1", status: "completed", rawOutput: { output: "a.txt", metadata: { exit: 0 } } });
         fake.update({ sessionUpdate: "agent_message_chunk", messageId: "m2", content: { type: "text", text: "Found " } });
         fake.update({ sessionUpdate: "agent_thought_chunk", messageId: "m2:reasoning", content: { type: "text", text: "hmm" } });
@@ -98,8 +99,8 @@ describe("OpenCode session turns", () => {
     });
     expect(texts).toEqual(["Let me look.", "Found ", "a.txt"]);
     expect(result.text).toBe("a.txt");
-    // The pending update carries no arguments yet: the use waits for them.
-    expect(uses).toEqual([{ callId: "call_1", name: "Bash", summary: "ls", input: { command: "ls" } }]);
+    // A pending update's arguments are never complete: the use waits for the call to start.
+    expect(uses).toEqual([{ callId: "call_1", name: "Bash", summary: "ls", input: { command: "ls", cwd: "/tmp/project" } }]);
     expect(results).toEqual([{
       callId: "call_1",
       content: { output: "a.txt", metadata: { exit: 0 } },
