@@ -10,7 +10,7 @@ describe("forkOpencodeSession", () => {
     const opencode = fakeOpencode();
     const id = await forkOpencodeSession(SESSION, { cwd: "/tmp/project", spawnFn: opencode.spawnFn });
     expect(id).toBe(FORK);
-    expect(opencode.method("session/fork")[0]?.params).toEqual({ sessionId: SESSION, cwd: "/tmp/project", mcpServers: [] });
+    expect(opencode.method("session/fork")[0]?.params).toEqual({ sessionId: SESSION, cwd: resolve("/tmp/project"), mcpServers: [] });
     expect(opencode.method("session/close")[0]?.params).toEqual({ sessionId: FORK });
     expect(opencode.method("session/delete")).toHaveLength(0);
     expect(opencode.child.kill).toHaveBeenCalled();

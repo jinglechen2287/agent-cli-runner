@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createModelCatalogService } from "../src/model-catalog.js";
 import { listOpencodeModels } from "../src/opencode-models.js";
@@ -17,7 +18,7 @@ describe("listOpencodeModels", () => {
         isCurrent: false,
       },
     ]);
-    expect(opencode.method("session/new")[0]?.params).toEqual({ cwd: "/tmp/project", mcpServers: [] });
+    expect(opencode.method("session/new")[0]?.params).toEqual({ cwd: resolve("/tmp/project"), mcpServers: [] });
     expect(opencode.method("session/delete")[0]?.params).toEqual({ sessionId: SESSION });
     expect(opencode.child.kill).toHaveBeenCalled();
   });

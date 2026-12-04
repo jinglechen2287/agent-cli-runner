@@ -40,7 +40,7 @@ describe("opencodeInstallAt", () => {
   });
 });
 
-describe("resolveOpencodeInstall", () => {
+describe.skipIf(process.platform === "win32")("resolveOpencodeInstall", () => {
   it("follows PATH and symlinks to the real binary", async () => {
     const root = mkdtempSync(join(tmpdir(), "opencode-install-"));
     dirs.push(root);

@@ -912,7 +912,7 @@ describe("OpenCode session opening and failures", () => {
     const opencode = fakeOpencode({ onPrompt: answer("PINEAPPLE") });
     const session = await open(opencode, { resumeSessionId: "ses_old" });
     expect(session.sessionId).toBe("ses_old");
-    expect(opencode.method("session/resume")[0]?.params).toMatchObject({ sessionId: "ses_old", cwd: "/tmp/project", mcpServers: [] });
+    expect(opencode.method("session/resume")[0]?.params).toMatchObject({ sessionId: "ses_old", cwd: resolve("/tmp/project"), mcpServers: [] });
     await session.close();
   });
 
