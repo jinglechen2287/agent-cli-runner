@@ -5299,7 +5299,7 @@ async function openSession2(context) {
       }
       if (isSubagent && merged.status !== "failed") linkCall(owner, id);
     }
-    const argumentsArrived = Object.keys(merged.rawInput ?? merged.args ?? {}).length > 0 || merged.status !== void 0 && merged.status !== "pending";
+    const argumentsArrived = merged.status !== void 0 && merged.status !== "pending";
     if (!target.toolUses.has(id) && argumentsArrived) {
       target.toolUses.add(id);
       const use = opencodeToolUse(merged);
