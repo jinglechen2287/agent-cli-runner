@@ -3013,6 +3013,7 @@ function agyFinalUsage(last, response, model) {
 }
 
 // src/agy-outcome.ts
+import { pathToFileURL } from "node:url";
 var AGY_ERROR_STEP_TYPE = 17;
 var AGY_PLANNER_RESPONSE_STEP_TYPE = 15;
 var AGY_TOOL_CALL_STEP_TYPE = 132;
@@ -3168,17 +3169,37 @@ function loadSqlite() {
 }
 async function loadNodeSqliteStepReader(options = {}) {
   const sqlite = await loadSqlite();
-  if (!sqlite) return void 0;
+  return sqlite && nodeSqliteStepReader(sqlite, options);
+}
+function openStepLog(sqlite, file) {
+  try {
+    return readyStepLog(new sqlite.DatabaseSync(file, { readOnly: true }));
+  } catch {
+    const uri = pathToFileURL(file);
+    uri.searchParams.set("mode", "rw");
+    return readyStepLog(new sqlite.DatabaseSync(uri.href, { readOnly: false }));
+  }
+}
+function readyStepLog(database) {
+  try {
+    database.exec("PRAGMA busy_timeout = 0");
+    database.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    return database;
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+function nodeSqliteStepReader(sqlite, options = {}) {
   const withSteps = (op, file, read) => {
     let database;
     try {
-      database = new sqlite.DatabaseSync(file, { readOnly: true });
+      database = openStepLog(sqlite, file);
     } catch (error) {
       options.onError?.(op, error);
       return void 0;
     }
     try {
-      database.exec("PRAGMA busy_timeout = 0");
       const hasSteps = database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'").get() !== void 0;
       return hasSteps ? read(database) : void 0;
     } catch (error) {
@@ -3218,6 +3239,7 @@ async function loadNodeSqliteStepReader(options = {}) {
 var AGY_INTERRUPT_GRACE_MS = 15e3;
 var OPEN_TIMEOUT_MS = 6e4;
 var CLOSE_TIMEOUT_MS = 2e3;
+var COMMANDS_WAIT_MS = 5e3;
 var ISOLATED_MAX_OUTPUT_CHARS = 128e3;
 var REPLY_QUIET_MS = 3e3;
 var OPEN_REPLY_QUIET_MS = 12e4;
@@ -3362,6 +3384,7 @@ async function openSession(context) {
   let availableModes = [];
   const sentValues = /* @__PURE__ */ new Map();
   const availableCommands = /* @__PURE__ */ new Set();
+  const commandsAnnounced = createDeferred();
   const toolCalls = /* @__PURE__ */ new Map();
   const agents = /* @__PURE__ */ new Map();
   const endedAgents = /* @__PURE__ */ new Set();
@@ -3569,18 +3592,21 @@ async function openSession(context) {
       const before = target.usedBefore;
       const after = target.usage?.contextTokens;
       const dropped = before !== void 0 && after !== void 0 && after < before;
-      if (!compacted || said !== "completed" && !dropped) delete target.usage;
-      if (compacted) {
-        lastUsage = target.usage;
-        sizeUnknown = !target.usage;
-        if (said === void 0) {
-          target.compaction = "completed";
-          safeCallback(() => target.callbacks.onCompaction?.({
-            trigger: "manual",
-            ...before !== void 0 ? { preTokens: before } : {},
-            ...dropped ? { postTokens: after } : {}
-          }));
-        }
+      if (!compacted) {
+        const warning = refused ? classifyAgyTurnOutcome("end_turn", void 0, /* @__PURE__ */ new Date(), target.promptLastMessage)?.error : void 0;
+        finish(target, { error: runError(target, warning ?? new AgyTurnError("agy could not compact the conversation")) });
+        return;
+      }
+      if (said !== "completed" && !dropped) delete target.usage;
+      lastUsage = target.usage;
+      sizeUnknown = !target.usage;
+      if (said === void 0) {
+        target.compaction = "completed";
+        safeCallback(() => target.callbacks.onCompaction?.({
+          trigger: "manual",
+          ...before !== void 0 ? { preTokens: before } : {},
+          ...dropped ? { postTokens: after } : {}
+        }));
       }
     }
     finish(target, { result: result(target) });
@@ -3743,20 +3769,17 @@ ${prompt}` : prompt
     if (outcome.source === "warning-text") {
       diagnose(`classified turn outcome from streamed warning banner (${outcome.error.kind})`);
     }
-    const { error } = outcome;
-    return {
-      ...outcome,
-      error: new AgyTurnError(error.message, {
-        kind: error.kind,
-        retryable: error.retryable,
-        broken: error.broken,
-        ...error.code !== void 0 ? { code: error.code } : {},
-        ...error.resetAt !== void 0 ? { resetAt: error.resetAt } : {},
-        ...error.stopReason !== void 0 ? { stopReason: error.stopReason } : {},
-        ...target.lastMessage ? { text: target.lastMessage } : {}
-      })
-    };
+    return { ...outcome, error: runError(target, outcome.error) };
   };
+  const runError = (target, error) => new AgyTurnError(error.message, {
+    kind: error.kind,
+    retryable: error.retryable,
+    broken: error.broken,
+    ...error.code !== void 0 ? { code: error.code } : {},
+    ...error.resetAt !== void 0 ? { resetAt: error.resetAt } : {},
+    ...error.stopReason !== void 0 ? { stopReason: error.stopReason } : {},
+    ...target.lastMessage ? { text: target.lastMessage } : {}
+  });
   const promptsAnswered = async (target) => {
     if (target.done.settled) return;
     flush(target);
@@ -3978,6 +4001,7 @@ ${prompt}` : prompt
           for (const command of update.availableCommands) {
             if (isRecord(command) && typeof command.name === "string") availableCommands.add(command.name);
           }
+          commandsAnnounced.resolve();
         }
         return;
       case "session_info_update":
@@ -4030,6 +4054,11 @@ ${prompt}` : prompt
       case "usage_update": {
         const usage = agyUsage(update, currentModel());
         if (target?.kind === "compact" && target.compaction !== "completed") {
+          if (target.outstanding === 0 && !target.answered) {
+            lastUsage = usage;
+            sizeUnknown = false;
+            return;
+          }
           target.usage = usage;
           if (target.answered) flush(target);
           return;
@@ -4263,6 +4292,21 @@ ${prompt}` : prompt
     safeCallback(() => turnOptions.onSessionId?.(sessionId));
     const timer = turnOptions.timeoutMs === void 0 ? void 0 : setTimeout(() => interrupt(target, runTimedOut("agy", turnOptions.timeoutMs)), turnOptions.timeoutMs);
     const prepare = async () => {
+      if (kind === "compact") {
+        if (!commandsAnnounced.settled) {
+          await Promise.race([commandsAnnounced.promise, sleepAbortable(COMMANDS_WAIT_MS, target.ended.signal)]);
+        }
+        if (target.done.settled) return;
+        if (!availableCommands.has("compact")) {
+          finish(target, {
+            error: new AgyTurnError("This agy session offers no /compact command", {
+              kind: "unsupported",
+              code: "compaction_unsupported"
+            })
+          });
+          return;
+        }
+      }
       await pendingSettings;
       if (target.done.settled) return;
       const model = turnOptions.model === "default" ? defaults.model : turnOptions.model ?? baseline.model;
@@ -4281,10 +4325,11 @@ ${prompt}` : prompt
         }
         for (const path of turnOptions.imagePaths) blocks.push(await agyImageBlock(path));
       }
-      if (kind === "compact" && lastUsage) target.usedBefore = lastUsage.contextTokens;
       await recordStepIndex(target);
-      if (kind === "compact" && !target.done.settled) {
-        safeCallback(() => target.callbacks.onCompactionStart?.({ trigger: "manual" }));
+      if (target.done.settled || target.interruption) return;
+      if (kind === "compact") {
+        if (lastUsage) target.usedBefore = lastUsage.contextTokens;
+        if (!target.done.settled) safeCallback(() => target.callbacks.onCompactionStart?.({ trigger: "manual" }));
       }
       if (target.done.settled || target.interruption) return;
       sendPrompt(target, blocks);
@@ -4329,7 +4374,7 @@ ${prompt}` : prompt
       return start("turn", turnOptions);
     },
     compact(compactOptions) {
-      if (!availableCommands.has("compact")) {
+      if (commandsAnnounced.settled && !availableCommands.has("compact")) {
         return Promise.reject(new AgyTurnError("This agy session offers no /compact command", {
           kind: "unsupported",
           code: "compaction_unsupported"
@@ -4771,7 +4816,7 @@ var OPENCODE_INTERRUPT_GRACE_MS = 15e3;
 var OPENCODE_REPLY_QUIET_MS = 3e3;
 var OPENCODE_SUBAGENT_HOLD_MS = 10 * 6e4;
 var FIRST_REPLY_MS = 6e4;
-var COMMANDS_WAIT_MS = 5e3;
+var COMMANDS_WAIT_MS2 = 5e3;
 var MAX_TIMER_MS = 2147483647;
 var OPEN_TIMEOUT_MS2 = 6e4;
 var CLOSE_TIMEOUT_MS2 = 2e3;
@@ -5681,7 +5726,7 @@ ${prompt}` : prompt
     },
     async compact(compactOptions) {
       if (!availableCommands.has("compact")) {
-        await raceTimeout([commandsHeard.promise], COMMANDS_WAIT_MS, () => new TimeoutError(""), { unref: true }).catch(() => {
+        await raceTimeout([commandsHeard.promise], COMMANDS_WAIT_MS2, () => new TimeoutError(""), { unref: true }).catch(() => {
         });
       }
       if (!availableCommands.has("compact")) {
