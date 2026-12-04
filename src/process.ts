@@ -41,6 +41,23 @@ export const OPENCODE_STRIPPED_ENV_VARS = [
   "OPENCODE_TERMINAL",
 ] as const;
 
+/** The Hermes gateway sets these in its own environment, which the shells it
+ * runs for its tools inherit; stripped so a Hermes session started from
+ * within one does not inherit its session, quiet mode or tool sockets.
+ * `HERMES_HOME` (which profile) is kept. */
+export const HERMES_STRIPPED_ENV_VARS = [
+  "HERMES_SESSION_ID",
+  "HERMES_SESSION_KEY",
+  "HERMES_GATEWAY_SESSION",
+  "HERMES_AGENT",
+  "HERMES_EXEC_ASK",
+  "HERMES_QUIET",
+  "HERMES_RPC_SOCKET",
+  "HERMES_RPC_TOKEN",
+  "HERMES_KERNEL_SENTINEL",
+  "HERMES_KERNEL_PARENT_PROCESS_HANDLE",
+] as const;
+
 function strippedEnvVars(cli: AgentProvider): readonly string[] {
   switch (cli) {
     case "claude":
@@ -51,6 +68,8 @@ function strippedEnvVars(cli: AgentProvider): readonly string[] {
       return AGY_STRIPPED_ENV_VARS;
     case "opencode":
       return OPENCODE_STRIPPED_ENV_VARS;
+    case "hermes":
+      return HERMES_STRIPPED_ENV_VARS;
   }
 }
 

@@ -1,6 +1,6 @@
 # agent-cli-runner
 
-Stream [Claude Code](https://claude.com/claude-code), [Codex app-server](https://developers.openai.com/codex/app-server) the [Antigravity CLI](https://antigravity.google/product/antigravity-cli) (`agy`) and [OpenCode](https://opencode.ai) 2.x from Node or Bun: session resume, tool events, live usage, and abort/timeout handling. Claude runs over the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) — the package's runtime dependency, along with the SDK's peers (`zod`, `@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`) — against your installed `claude` binary.
+Stream [Claude Code](https://claude.com/claude-code), [Codex app-server](https://developers.openai.com/codex/app-server) the [Antigravity CLI](https://antigravity.google/product/antigravity-cli) (`agy`), [OpenCode](https://opencode.ai) 2.x and [Hermes Agent](https://github.com/NousResearch/hermes-agent) 0.23.5+ from Node or Bun: session resume, tool events, live usage, and abort/timeout handling. Claude runs over the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) — the package's runtime dependency, along with the SDK's peers (`zod`, `@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`) — against your installed `claude` binary.
 
 Extracted from two apps that each talked to both CLIs; this package is the shared protocol layer.
 
@@ -13,7 +13,9 @@ pnpm add agent-cli-runner@github:jinglechen2287/agent-cli-runner
 bun add agent-cli-runner@github:jinglechen2287/agent-cli-runner
 ```
 
-Requires Node ≥ 18.14 (or Bun — it uses `node:child_process`, which Bun implements) and the `claude` / `codex` / `agy` / `opencode` binaries on `PATH` (or pass `executablePath`). OpenCode must be 2.x (`npm install -g @opencode/cli`).
+Requires Node ≥ 18.14 (or Bun — it uses `node:child_process`, which Bun implements) and the `claude` / `codex` / `agy` / `opencode` / `hermes` binaries on `PATH` (or pass `executablePath`). OpenCode must be 2.x (`npm install -g @opencode/cli`). Hermes must be 0.23.5 or newer (`hermes update`).
+
+Upgrading past 0.10: the provider unions gained `"hermes"`, and `checkAll()` returns five statuses. An exhaustive switch over a provider needs a `"hermes"` case.
 
 Upgrading past 0.9: the provider unions gained `"opencode"`, and `checkAll()` returns four statuses. An exhaustive switch over a provider needs an `"opencode"` case.
 
@@ -22,7 +24,7 @@ Upgrading to 0.8: the provider unions (`AgentProvider`, `ModelCatalogProvider`, 
 ## Usage
 
 ```ts
-import { runAgy, runClaude, runCodex, runOpencode } from "agent-cli-runner";
+import { runAgy, runClaude, runCodex, runHermes, runOpencode } from "agent-cli-runner";
 
 // First turn: pre-assign a session id.
 const first = await runClaude({
@@ -69,6 +71,15 @@ const opencode = await runOpencode({
   permissionMode: "acceptEdits",
 });
 await runOpencode({ prompt: "Now blue", cwd: "/path/to/project", resumeSessionId: opencode.sessionId });
+
+// Hermes Agent runs over its ACP viewer (`hermes acp`); the gateway keeps the session.
+const hermes = await runHermes({
+  prompt: "Make the button round",
+  cwd: "/path/to/project",
+  model: "openai-codex:gpt-5.5",
+  onPermissionRequest: async ({ options }) => options.find((option) => option.kind === "allow_once")?.id ?? "cancel",
+});
+await runHermes({ prompt: "Now blue", cwd: "/path/to/project", resumeSessionId: hermes.sessionId });
 ```
 
 Both functions resolve to a `RunResult`:
@@ -87,10 +98,10 @@ interface RunResult {
 | Option | Meaning |
 | --- | --- |
 | `prompt`, `cwd` | Required. Prompts never appear in argv: Claude uses the Agent SDK's stream-json input, isolated Codex uses stdin, and regular Codex turns use app-server JSON-RPC. |
-| `executablePath` | Binary path; defaults to `"claude"` / `"codex"` / `"agy"` / `"opencode"` on `PATH`. |
-| `signal` | `AbortSignal`; Claude and regular Codex interrupt the turn (a Claude session then closes; if the interrupt goes unanswered for 5 s, shutdown starts anyway, sending the process tree SIGTERM and then SIGKILL after a further 2 s), while isolated Codex terminates its process tree. agy and OpenCode send `session/cancel` and wait up to 15 s for the prompt to answer; the session stays usable when it does, and closes when it doesn't. Rejects with `AbortError`. |
-| `timeoutMs` | Optional wall-clock limit using the provider-appropriate interruption path; rejects `TimeoutError`. No timeout by default. |
-| `env` | Base child environment (default `process.env`). Nesting-guard variables (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ACCESS_TOKEN` for Claude; `CODEX_THREAD_ID` for Codex; `ANTIGRAVITY_CONVERSATION_ID` for agy; `OPENCODE`, `OPENCODE_CLIENT`, `OPENCODE_SESSION_ID` and `OPENCODE_TERMINAL` for OpenCode) are always stripped. |
+| `executablePath` | Binary path; defaults to `"claude"` / `"codex"` / `"agy"` / `"opencode"` / `"hermes"` on `PATH`. |
+| `signal` | `AbortSignal`; Claude and regular Codex interrupt the turn (a Claude session then closes; if the interrupt goes unanswered for 5 s, shutdown starts anyway, sending the process tree SIGTERM and then SIGKILL after a further 2 s), while isolated Codex terminates its process tree. agy, OpenCode and Hermes send `session/cancel` and wait up to 15 s for the prompt to answer; the session stays usable when it does, and closes when it doesn't. Rejects with `AbortError`, except that a Hermes cancel that goes unanswered rejects with `HermesTurnError` code `cancel_unconfirmed`, with the `AbortError` as its `cause`. |
+| `timeoutMs` | Optional wall-clock limit using the provider-appropriate interruption path; rejects `TimeoutError`. For Hermes it bounds opening the session too, and a cancel Hermes leaves unanswered rejects with `HermesTurnError` code `cancel_unconfirmed`, with the `TimeoutError` as its `cause`. No timeout by default. |
+| `env` | Base child environment (default `process.env`). Nesting-guard variables (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ACCESS_TOKEN` for Claude; `CODEX_THREAD_ID` for Codex; `ANTIGRAVITY_CONVERSATION_ID` for agy; `OPENCODE`, `OPENCODE_CLIENT`, `OPENCODE_SESSION_ID` and `OPENCODE_TERMINAL` for OpenCode; `HERMES_SESSION_ID`, `HERMES_SESSION_KEY`, `HERMES_GATEWAY_SESSION`, `HERMES_AGENT`, `HERMES_EXEC_ASK`, `HERMES_QUIET` and Hermes's tool-socket variables for Hermes, which keeps `HERMES_HOME`) are always stripped. |
 | `spawnFn` | Injectable spawn primitive for tests. |
 | `onSessionId`, `onAssistantText`, `onToolUse`, `onToolResult`, `onBackgroundAgentUpdate`, `onUsage`, `onCompaction`, `onCompactionStart`, `onCompactionFailed`, `onStderr` | Streaming callbacks. Tool uses and results share a provider call ID. A Claude tool result also carries the tool's structured output as `structured` (the CLI's `tool_use_result`, opaque and keyed by the tool's name — `EnterWorktree`'s has the `worktreePath` it moved to), and a subagent's tool use and result name the call that started it as `parentToolCallId`. Codex app-server items are mapped to shared names (`commandExecution` → `Bash`, `fileChange` → `Edit`, web page operations → `WebFetch`) and plan notifications become normalized `TodoWrite` snapshots. Background subagents emit replace-in-place snapshots keyed by child thread id; their tool events stay in the parent stream, but their prose is excluded from `onAssistantText` (matching the delta stream). Usage snapshots describe the latest request's context occupancy, never cumulative turn totals; isolated Codex runs report the `codex exec` turn summary, which coincides with occupancy on their single-request metadata turns. The compaction callbacks are described under [Compaction](#compaction). |
 | `onAssistantTextDelta` | Assistant prose as the model produces it. Claude always streams partial messages and only forwards them when this is supplied; for Codex, supplying it subscribes to `item/agentMessage/delta`. Fragments exclude extended thinking, streamed tool input, and background-subagent prose, and concatenate to the next `onAssistantText` message — treat them as scratch state that the completed message supersedes. Not emitted by isolated Codex runs. |
@@ -108,7 +119,7 @@ const updates = createProviderUpdateService({
 });
 
 const claude = await updates.check("claude");
-const all = await updates.checkAll(); // Claude, Codex, agy and OpenCode concurrently
+const all = await updates.checkAll(); // Claude, Codex, agy, OpenCode and Hermes concurrently
 ```
 
 Every check reports `current`, `update_available`, `not_installed`, or `unknown`, together with the installed/latest versions and a stable reason when detection is unavailable. Expected command, parsing, and network failures are returned as status data rather than thrown.
@@ -128,6 +139,8 @@ Each CLI is checked and updated the way its install expects:
 | OpenCode, npm, pnpm, bun or yarn global | real path under a manager's global folder (`lib/node_modules`, `npm/node_modules`, `.bun/install/global`, `pnpm/global`, `yarn/global`); on Windows, the package beside an npm shim or in bun's global folder. A project's own `node_modules` is not vouched for, unless it sits under a folder named `lib` | `registry.npmjs.org/@opencode/cli`: the `latest` tag while it is 2.x, else the newest stable 2.x | `opencode upgrade <that version> --method <manager>`, then `opencode --version` to confirm. An install already at or past that version is left alone |
 | OpenCode, curl installer | real path is `~/.opencode/bin/opencode` | as above | `opencode upgrade <that version> --method curl`, then `opencode --version` |
 | OpenCode, Homebrew | real path under `<prefix>/Cellar/opencode` | `formulae.brew.sh/api/formula/opencode.json` (`versions.stable`), while it is 2.x | `<prefix>/bin/brew upgrade opencode` with `HOMEBREW_NO_AUTO_UPDATE=1`, refused unless `brew info` says it would install 2.x, then `opencode --version` to confirm |
+| Hermes, git checkout | `hermes --version` prints `Install method: git` | `hermes update --check`: the release Hermes's own channel selects, or none while it holds for its gateway runtime | `hermes update --yes`, then `hermes acp --version` to confirm |
+| Hermes, Docker, Nix, Home Manager or Termux | `Install method: docker`, `nix`, `nixos`, `home-manager` or `apt` | none: `unknown` with `unsupported_installation` | nothing: refused with `unsupported_installation`, naming the manager's command |
 
 The channel for native and npm installs is the `Auto-update channel` doctor reports; a Homebrew install's channel comes from its cask. Claude's own detection calls a bun, pnpm or yarn global install `npm-global`, and `claude update` would then run npm and leave that copy alone, so the real path is checked first. Builds whose doctor has no `Running:` line fall back to its `Config install method`. When doctor can't be read and the path says nothing, the check returns `unknown` with `check_failed`, and `apply` refuses with `install_method_unknown`, or reports doctor's own failure when doctor could not run at all.
 
@@ -138,6 +151,8 @@ A Homebrew install of Claude, Codex or agy reads its latest version from Homebre
 Checks use five-second command and network timeouts (thirty seconds for `codex doctor --json`, which checks the whole installation, network and database included; ten for agy's manifest) and strip the same provider nesting-guard environment variables as agent runs. They never invoke `claude update`, `codex update`, `agy update`, or an installer, and they do not cache results. `codex doctor --json` may itself query npm (`npm root -g`) on an npm install.
 
 Only OpenCode 2.x is checked or updated. OpenCode 1.x (`opencode-ai`) and an OpenCode installed any other way are `unknown` with `unsupported_installation`; `apply` refuses 1.x with `unsupported_installation` and an unknown install with `install_method_unknown`. The upgrade is pinned to an exact 2.x version, so it never moves to another major, which would convert OpenCode's database again.
+
+Hermes reads its installed version from `hermes acp --version` and reports what `hermes update --check` decided, since Hermes picks its own target: its update channel, or no move while a release predates the gateway runtime its sessions use. A checkout newer than its channel's release checks as `current`, and `apply` refuses it with `unsupported_installation`, since `hermes update` would move it back. `hermes update` restarts Hermes's gateway, which ends Hermes turns still running, with code `turn_outcome_unknown`.
 
 `apply` runs installers with a ten-minute timeout. Brew runs from one service go one at a time, since two `brew upgrade` runs at once contend for brew's lock. Each cask is upgraded with the brew of the prefix it is installed under, not whichever brew comes first on `PATH`.
 
@@ -233,24 +248,45 @@ Options: `model` (as `provider/model`), `effort`, `mode`, `permissionMode`, `con
 
 Not supported for OpenCode: `onMcpStatus` and `onMcpElicitation`; compaction focus text (OpenCode's `/compact` takes none); per-session `tools`, `hooks`, `settings`, `serviceTier`, `sandboxPolicy` and `turnCwd`; reasoning text.
 
+### Hermes-specific
+
+Hermes runs over `hermes acp`, one viewer per session. Since Hermes 0.23 the viewer is a client of the profile's gateway daemon, which it starts if none is running (allow up to 90 s for a cold start), and which owns sessions, MCP connections, approvals and turns. Closing a session stops its viewer; the gateway keeps the conversation, which `resumeSessionId` loads again. Hermes before 0.23.5, or one with no version stamp (`0.0.0`), rejects with `HermesTurnError` code `unsupported_version`. `runHermes` opens a session, runs one turn and closes it; `createHermesSession` keeps the viewer up between turns, with `runTurn`, `steer`, `compact`, `onClose` and `close` like the other sessions.
+
+Options: `profile` (`hermes -p <profile>`: its own config, tools and sessions), `model` (as `provider:model`), `effort`, `serviceTier`, `mode`, `mcpServers` (stdio, http and sse), `resumeSessionId`, `forkSessionId`, `ephemeral`, `isolated`, `dangerouslySkipPermissions`, `onPermissionRequest`, `onMcpElicitation`, and on a session `onContinuation`, `interruptGraceMs`, `replyQuietMs` and `onDiagnostic`. A turn can also pass `model`, `effort`, `serviceTier`, `mode`, `imagePaths`, `onPermissionRequest` and `onMcpElicitation`.
+
+- **Settings.** `model` is one of Hermes's `provider:model` ids; one Hermes doesn't list is sent with `session/set_model`, which Hermes resolves itself. `effort` is Hermes's reasoning effort (`none` to `ultra`) and `serviceTier` its tier (`fast` and others), offered only by models that have one: the tier is checked after the model switch. `mode` is `default` (ask before edits), `accept_edits` (allow edits in the workspace and temp folder) or `dont_ask` (allow every edit but sensitive paths). Modes govern file edits only. Everything checkable is checked before anything changes, and a failure puts back what changed; a model switch Hermes already made on a resumed session stays when a later step fails. A turn's own settings are put back when it ends, and only those. Hermes reports the effort in force, which on a session that follows its profile is the profile's, so an effort the session never set goes back with Hermes's reset value (`default`), not the value it read. A turn's `serviceTier` rejects with code `override_unrestorable` on a session whose model has no tier. Approvals raised while the session puts its settings back go to the session's callback, never to the next turn's.
+- **Permissions.** Hermes asks before a dangerous shell command (`perm-check-…`, reported as `Bash`), a file edit its mode gates (`edit-approval-…`, `Edit`, with the files in `paths`), and a model switch it warns about (`model-confirm-…`, `ModelSwitch`, such as a large-context or expensive model). A turn's `onPermissionRequest` answers during the turn; the session's answers while the session opens, and when a turn or continuation has none. Without a callback the runner picks the reject option. A cancel is never sent, since Hermes would keep waiting on it. A declined model switch rejects with code `model_refused`. Reads, web and MCP tools never ask, and ordinary shell commands don't either. `dangerouslySkipPermissions` starts Hermes with `--yolo`, sets mode `dont_ask` and allows every request once; Hermes fixes yolo when it creates a session, so it can't be combined with `resumeSessionId` or `forkSessionId`.
+- **Questions.** The runner declares form elicitation, so Hermes's questions (its `clarify` tool, and MCP servers' elicitations, which Hermes routes through it) arrive at `onMcpElicitation` as forms with `serverName: "hermes"`. Without it a question is declined.
+- **Text.** The result's `text` is the turn's last message. A slash command's reply (`/tools`, `/help`, `/undo N`) carries no message id and is the turn's text; in a model turn, text without a message id is a Hermes notice (a tools-changed note) and is left out.
+- **Steering.** `steer` cancels the running prompt and sends the new text as the same turn's next prompt, so the turn resolves with the reply to the steer. Hermes's own `/steer` can still be sent as a prompt.
+- **Usage.** A prompt's `usage` is Hermes's running total for the session; a turn reports the difference from the previous one, input fresh and cached apart, with the context occupancy of Hermes's last `usage_update`. Fresh input includes cache writes, which Hermes counts only in `totalTokens`. Hermes counts from zero again when it rebuilds its agent, as a model or effort change makes it do; the runner takes the totals as the turn's own when one went down, or when the difference is too small to have read the turn's context once. A cancelled prompt reports zeros, which are skipped. The first turn after a resume or fork has no starting total and reports only the context occupancy. Turns the gateway runs between yours count toward your next turn's difference.
+- **Output with no turn open.** Hermes's gateway can start a turn of its own, such as when a background command finishes. `onContinuation` receives its output as a continuation run, which ends `replyQuietMs` (default 3 s) after its last update once no tool or question is pending. A `runTurn` waits for it to end, within its own `signal` and `timeoutMs`. Without `onContinuation` the output is dropped and approvals are declined, without asking the session's callback. The runner assumes it is the only client prompting a session: ACP gives it no way to tell its own turn's output from another viewer's.
+- **Forks, ephemeral and isolated.** `forkSessionId` opens a copy with `session/fork` and deletes it on close. It is not read-only: Hermes has no such mode, so the permission callback is the only guard, and ordinary shell commands still run. `ephemeral: true` deletes the session on close. Deleting runs `hermes sessions delete <id> --yes`, since ACP has no delete, and takes only a whole id (`local-<64 hex>`), since Hermes also deletes by a unique prefix; it tries again for a few seconds while Hermes still counts a just-closed session as active, and a failure goes to `onDiagnostic`. `isolated: true` needs a `profile` that offers no tools (`hermes -p <name> config set platform_toolsets.acp '[]'`): it opens a session in a fresh temp folder with no MCP servers, checks that `/tools` says `No tools available.`, fails the run on any tool call, and deletes the session and the folder afterwards. On a profile with tools it rejects with code `isolated_unsupported`.
+- **Tools.** Hermes's tools take the shared names (`terminal` → `Bash`, `read_file` → `Read`, `search_files` → `Grep`, `write_file` → `Write`, `patch` → `Edit`, `web_search` → `WebSearch`, `web_extract` → `WebFetch`, `delegate_task` → `Task`), and a call through its tool-search bridge (`tool_call`) is named after the tool it calls. Hermes renames each MCP server the session passes to `editor_<name>_<hash>`; the runner reports its tools as `mcp__<name>__<tool>`, except a name Hermes cut to 64 characters, which stays as Hermes sent it.
+- **Closing.** `close()` during a turn cancels the prompt and waits up to `interruptGraceMs` for Hermes to answer before it stops the viewer: the gateway owns the turn and would otherwise run it on.
+- **Errors.** A failed turn sends its error as prose and then fails the prompt. The runner rejects with `HermesTurnError` code `admitted_turn_failed` and that prose as `text`, with `kind` `usage_limit` or `auth_required` when the text says so (an expired sign-in reads "Please try signing in again"), and `provider_error` otherwise. A missing session rejects with `session_not_found`. A gateway that fails to start before any prompt rejects with `gateway_unavailable`, the one retryable code. A viewer that exits, or a gateway that drops, during a prompt rejects with `turn_outcome_unknown` and the `sessionId`: the turn may still have run, so it is not retryable. After a gateway restart Hermes may need `/discard <id>` before the session takes another prompt.
+- **Models.** The catalog lists every configured provider's models from a throwaway session in a temp folder, which is deleted afterwards, with Hermes's one list of efforts for each. Only the current model lists its service tiers, since Hermes shows the tiers of the selected model alone. It accepts unlisted models (`supportsCustomModel`). `hermesProfile` picks the profile.
+
+Not supported for Hermes: `onMcpStatus` (Hermes reports no MCP connection state over ACP; a server that fails to connect is left out of the session); read-only turns (modes gate file edits only, and the profile fixes the tool list when a session is created); `appendSystemPrompt` (ACP ignores it: put instructions in `HERMES.md` or `AGENTS.md` in the session's `cwd`, or a profile's `agent.system_prompt`); subagent updates (Hermes's ACP layer drops them, so `delegate_task` is an ordinary `Task` tool); compactions Hermes starts on its own mid-turn; tool hooks; reasoning text. Only macOS has been tested live; on Windows, check that stopping a viewer leaves the gateway running.
+
 ### Provider capabilities
 
 `PROVIDER_CAPABILITIES` states what this library can do with each CLI, so a host can branch on a feature instead of a provider name:
 
-| Capability | claude | codex | agy | opencode |
-| --- | --- | --- | --- | --- |
-| `serviceTiers` | no | yes | no | no |
-| `compactionFocus` | yes | no | yes | no |
-| `sideFork` | yes | yes | no | yes |
-| `lastingFork` | yes | yes | no | yes |
-| `deleteSession` | yes | no | no | yes |
-| `mcpStatus` | yes | yes | no | no |
-| `mcpElicitation` | yes | yes | no | no |
-| `toolHooks` | yes | no | no | no |
-| `permissionCallback` | no | no | yes | yes |
-| `readOnlyTurns` | yes | yes | no | yes |
-| `images` | no | yes | yes | yes |
-| `failedTurn` | `resolves` | `rejects` | `rejects` | `rejects` |
+| Capability | claude | codex | agy | opencode | hermes |
+| --- | --- | --- | --- | --- | --- |
+| `serviceTiers` | no | yes | no | no | yes |
+| `compactionFocus` | yes | no | yes | no | yes |
+| `sideFork` | yes | yes | no | yes | yes (not read-only) |
+| `lastingFork` | yes | yes | no | yes | yes |
+| `deleteSession` | yes | no | no | yes | yes |
+| `mcpStatus` | yes | yes | no | no | no |
+| `mcpElicitation` | yes | yes | no | no | yes |
+| `toolHooks` | yes | no | no | no | no |
+| `permissionCallback` | no | no | yes | yes | yes |
+| `readOnlyTurns` | yes | yes | no | yes | no |
+| `images` | no | yes | yes | yes | yes |
+| `failedTurn` | `resolves` | `rejects` | `rejects` | `rejects` | `rejects` |
 
 ### MCP servers
 
@@ -288,6 +324,8 @@ await codexSession.compact({ onUsage, onCompaction });
 
 `OpencodeSession.compact` sends OpenCode's `/compact` when OpenCode lists that command. OpenCode lists its commands just after a session opens, so `compact()` waits up to 5 s for the list. It takes no instructions. OpenCode's `compaction_update` fires `onCompactionStart`, then `onCompaction` or `onCompactionFailed`, for a requested compaction and for one OpenCode starts on its own. A requested compaction that fails, such as one on an empty session, rejects with code `compaction_failed`.
 
+`HermesSession.compact` sends Hermes's `/compress`, with the optional `instructions` after it as the summary's focus. Focus text that starts with `here` or `--` rejects with code `invalid_request`, since Hermes reads those as options. `onCompactionStart` fires as the command is sent, and `onCompaction` when Hermes replies, with `preTokens` from the context before it and `postTokens` from Hermes's usage update during it, when it sent one. A reply that compressed nothing ("No changes from compression.") fires `onCompactionFailed` and rejects with code `compaction_failed`. Compactions Hermes starts on its own are not reported: its ACP layer drops that event.
+
 In every case the result's `text` is empty, and the compaction can't be steered. `onCompaction` receives `{ trigger, preTokens?, postTokens? }` for a requested compaction and for one the CLI starts on its own mid-turn. After an automatic Claude compaction, a turn reports no size until a later request in it measures one.
 
 `onCompactionStart` receives `{ trigger }` when the CLI begins compacting, so a host can show the work before it ends. `trigger` is `manual` for a `compact()` turn and `auto` otherwise. Claude Code reports the start as a `status` line with `status: "compacting"`, and Codex as `item/started` for a `contextCompaction` item. For agy the start is the `compact()` prompt going out, so it fires only for `manual` compactions. Each attempt ends in one of three ways. `onCompaction` fires when it succeeds. `onCompactionFailed` receives `{ trigger, error? }` when OpenCode reports a failed compaction, or when Claude Code closes it without compacting: with `compact_result: "failed"`, or with no result at all, as when a PreCompact hook blocks it. The turn may go on after that. Claude Code closes an attempt before it writes the boundary, so a success arrives as `onCompaction` just after. Codex reports no failed compaction of its own, so a Codex attempt that fails ends when its turn settles, with the turn's error, and so does an agy attempt. A host that tracks an open attempt should close it when the turn settles too. Subagents' compactions are ignored.
@@ -301,7 +339,7 @@ const claudeCopy = await forkClaudeSession(sessionId, { cwd });
 const codexCopy = await forkCodexThread({ threadId, cwd, executablePath, timeoutMs, signal });
 ```
 
-Each answers the copy's id, which `resumeSessionId` then continues; later turns on the original and the copy don't see each other. `forkClaudeSession` copies the session file under new ids with the SDK's `forkSession`, reading and writing where the CLI keeps sessions for `cwd` (under this process's `CLAUDE_CONFIG_DIR`, or the default). `deleteClaudeSession(sessionId, { cwd })` deletes one, such as a copy nothing took up. `forkCodexThread` starts a one-shot app-server, sends `thread/fork` with `ephemeral: false`, and closes the app-server however the fork ends. `timeoutMs` (default 60 s) bounds the whole fork; an abort rejects with `AbortError`. Codex has no call that deletes a thread. `forkOpencodeSession(sessionId, { cwd })` sends `session/fork` through a short-lived `opencode acp` and closes the copy, and `deleteOpencodeSession(sessionId, { cwd })` deletes a session. Fork only an idle session: OpenCode copies a running turn, and the copy runs its unfinished tool call again. Both refuse a session open in this process with a turn running, with code `session_busy`, and hold it against new turns until they finish. An abort closes their process and rejects with `AbortError`, though a change OpenCode already made stays made.
+Each answers the copy's id, which `resumeSessionId` then continues; later turns on the original and the copy don't see each other. `forkClaudeSession` copies the session file under new ids with the SDK's `forkSession`, reading and writing where the CLI keeps sessions for `cwd` (under this process's `CLAUDE_CONFIG_DIR`, or the default). `deleteClaudeSession(sessionId, { cwd })` deletes one, such as a copy nothing took up. `forkCodexThread` starts a one-shot app-server, sends `thread/fork` with `ephemeral: false`, and closes the app-server however the fork ends. `timeoutMs` (default 60 s) bounds the whole fork; an abort rejects with `AbortError`. Codex has no call that deletes a thread. `forkOpencodeSession(sessionId, { cwd })` sends `session/fork` through a short-lived `opencode acp` and closes the copy, and `deleteOpencodeSession(sessionId, { cwd })` deletes a session. Fork only an idle session: OpenCode copies a running turn, and the copy runs its unfinished tool call again. Both refuse a session open in this process with a turn running, with code `session_busy`, and hold it against new turns until they finish. An abort closes their process and rejects with `AbortError`, though a change OpenCode already made stays made. `forkHermesSession(sessionId, { cwd, profile })` sends `session/fork` through a short-lived `hermes acp`, and `deleteHermesSession(sessionId, { profile })` runs `hermes sessions delete <id> --yes`, refusing anything but a whole Hermes session id, since Hermes also deletes by a unique prefix. Both hold the session the same way, per profile.
 
 ### Errors
 
@@ -312,6 +350,7 @@ Each answers the copy's id, which `resumeSessionId` then continues; later turns 
 - `CodexTurnError`: fatal Codex turn notifications, `kind: "provider_error"`. Isolated exec failures also carry `.exitCode`.
 - `AgyTurnError`: a failed agy turn or a request the session refused, with `stopReason`, `broken` and the turn's last `text`.
 - `OpencodeTurnError`: a failed OpenCode turn or a request the session refused, with `stopReason` and the turn's last `text`.
+- `HermesTurnError`: a failed Hermes turn or a request Hermes refused, with `stopReason`, the turn's last `text` and the `sessionId`. Its `code` names the case: `session_not_found`, `model_refused`, `admitted_turn_failed`, `turn_outcome_unknown`, `cancel_unconfirmed`, `gateway_unavailable` and others under [Hermes-specific](#hermes-specific).
 - `AgyAuthError`: agy needs the user to sign in, `kind: "auth_required"`, with the sign-in `url` when agy printed one, which only agy before 1.5.20 does.
 
 A failed Claude turn does not reject: it resolves with `exitCode: 1`, as `PROVIDER_CAPABILITIES.claude.failedTurn` states.
@@ -325,6 +364,7 @@ pnpm typecheck
 pnpm build       # tsup → dist/ (commit the result), then checks the bundle kept node:sqlite
 AGY_LIVE=1 node scripts/agy-live-smoke.mjs  # opt-in smoke test against the installed agy
 OPENCODE_LIVE=1 node scripts/opencode-live-smoke.mjs  # opt-in smoke test against OpenCode 2.x, in temp data folders
+HERMES_LIVE=1 node scripts/hermes-live-smoke.mjs  # opt-in smoke test against your Hermes 0.23.5+ profile; M steps call the model
 ```
 
 ## License

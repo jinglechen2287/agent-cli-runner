@@ -367,3 +367,52 @@ describe("agy model catalog", () => {
     await expect(bare.getCatalog("agy", "/tmp")).rejects.toThrow("sign in");
   });
 });
+
+describe("Hermes model catalog", () => {
+  it("reads the models of a session's config without switching, tiers on the current model only", async () => {
+    const { hermesModelsFrom } = await import("../src/hermes-models.js");
+    const { configOptions } = await import("./helpers/fake-hermes.js");
+    const models = hermesModelsFrom(configOptions({ effort: "low" }));
+    expect(models).toEqual([
+      {
+        id: "openai-codex:gpt-5.5",
+        label: "ChatGPT or Codex Subscription · gpt-5.5",
+        efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+        defaultEffort: "low",
+        serviceTiers: ["normal", "fast", "auto", "cold"],
+        isCurrent: true,
+      },
+      {
+        id: "anthropic:claude-haiku-5-5",
+        label: "Anthropic · claude-haiku-5-5",
+        efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+        isCurrent: false,
+      },
+    ]);
+  });
+
+  it("accepts fast on the current model, rejects it on another, and takes custom models", async () => {
+    const { hermesModelsFrom } = await import("../src/hermes-models.js");
+    const { configOptions } = await import("./helpers/fake-hermes.js");
+    const seen: unknown[] = [];
+    const service = createModelCatalogService({ hermesPath: "/bin/hermes", hermesProfile: "work" }, {
+      listHermesModels: async (path, cwd, options) => {
+        seen.push([path, cwd, options]);
+        return hermesModelsFrom(configOptions());
+      },
+    });
+    const catalog = await service.getCatalog("hermes", "/tmp");
+    expect(seen).toEqual([["/bin/hermes", "/tmp", { profile: "work" }]]);
+    expect(catalog).toMatchObject({ provider: "hermes", source: "hermes-acp", supportsCustomModel: true });
+    expect(service.validateSelection(catalog, { model: "openai-codex:gpt-5.5", serviceTier: "fast" }))
+      .toMatchObject({ model: "openai-codex:gpt-5.5", serviceTier: "fast" });
+    expect(() => service.validateSelection(catalog, { model: "anthropic:claude-haiku-5-5", serviceTier: "fast" })).toThrow();
+  });
+
+  it("falls back to the configured model when Hermes lists nothing, and fails without one", async () => {
+    const empty = createModelCatalogService({ hermesModel: "openai-codex:gpt-5.5" }, { listHermesModels: async () => [] });
+    expect((await empty.getCatalog("hermes", "/tmp")).source).toBe("hermes-config");
+    const none = createModelCatalogService({}, { listHermesModels: async () => [] });
+    await expect(none.getCatalog("hermes", "/tmp")).rejects.toThrow("Hermes offered no models");
+  });
+});

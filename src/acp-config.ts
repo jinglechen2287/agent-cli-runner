@@ -96,6 +96,8 @@ export interface AcpModelDescriptor {
   defaultEffort?: string;
   /** The agent's current model for a new session. */
   isCurrent: boolean;
+  /** Service tiers the model offers, where the agent says. */
+  serviceTiers?: string[];
 }
 
 export interface DiscoverAcpModelsOptions {

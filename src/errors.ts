@@ -136,6 +136,31 @@ export class OpencodeTurnError extends ProviderTurnError {
   }
 }
 
+export interface HermesTurnErrorOptions extends ProviderTurnErrorOptions {
+  /** The ACP stop reason the prompt ended with, when it ended with one. */
+  stopReason?: string;
+  /** The turn's last assistant prose, or the error text Hermes sent. */
+  text?: string;
+  /** The session the failure belongs to, kept so a host can resume it or
+   * clear a lost turn (`/discard`) after `turn_outcome_unknown`. */
+  sessionId?: string;
+}
+
+/** A failed Hermes turn or a request Hermes refused, with its `code`, such as
+ * `session_not_found`, `model_refused` or `turn_outcome_unknown`. */
+export class HermesTurnError extends ProviderTurnError {
+  override name = "HermesTurnError";
+  readonly stopReason?: string;
+  readonly text?: string;
+  readonly sessionId?: string;
+  constructor(message: string, options: HermesTurnErrorOptions = {}) {
+    super("hermes", message, options);
+    if (options.stopReason !== undefined) this.stopReason = options.stopReason;
+    if (options.text !== undefined) this.text = options.text;
+    if (options.sessionId !== undefined) this.sessionId = options.sessionId;
+  }
+}
+
 /** Thrown by a {@link CodexServerRequestHandler} for a method it does not
  * take: the server gets "method not found", as if nothing were registered. */
 export class UnsupportedServerRequestError extends Error {

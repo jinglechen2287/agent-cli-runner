@@ -14,9 +14,9 @@ function answerMcpElicitation(callback, request, signals) {
     if (signal.aborted) return Promise.resolve({ action: "cancel" });
     signal.addEventListener("abort", fire, { once: true });
   }
-  return new Promise((resolve4) => {
-    controller.signal.addEventListener("abort", () => resolve4({ action: "cancel" }), { once: true });
-    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve4, () => resolve4({ action: "cancel" }));
+  return new Promise((resolve7) => {
+    controller.signal.addEventListener("abort", () => resolve7({ action: "cancel" }), { once: true });
+    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve7, () => resolve7({ action: "cancel" }));
   }).finally(() => {
     for (const signal of signals) signal.removeEventListener("abort", fire);
   });
@@ -39,8 +39,8 @@ function createDeferred() {
   let settled = false;
   let resolvePromise;
   let rejectPromise;
-  const promise = new Promise((resolve4, reject) => {
-    resolvePromise = resolve4;
+  const promise = new Promise((resolve7, reject) => {
+    resolvePromise = resolve7;
     rejectPromise = reject;
   });
   return {
@@ -844,6 +844,18 @@ var OpencodeTurnError = class extends ProviderTurnError {
     if (options.text !== void 0) this.text = options.text;
   }
 };
+var HermesTurnError = class extends ProviderTurnError {
+  name = "HermesTurnError";
+  stopReason;
+  text;
+  sessionId;
+  constructor(message, options = {}) {
+    super("hermes", message, options);
+    if (options.stopReason !== void 0) this.stopReason = options.stopReason;
+    if (options.text !== void 0) this.text = options.text;
+    if (options.sessionId !== void 0) this.sessionId = options.sessionId;
+  }
+};
 var UnsupportedServerRequestError = class extends Error {
   constructor(method) {
     super(`Unsupported server request: ${method}`);
@@ -879,6 +891,18 @@ var OPENCODE_STRIPPED_ENV_VARS = [
   "OPENCODE_SESSION_ID",
   "OPENCODE_TERMINAL"
 ];
+var HERMES_STRIPPED_ENV_VARS = [
+  "HERMES_SESSION_ID",
+  "HERMES_SESSION_KEY",
+  "HERMES_GATEWAY_SESSION",
+  "HERMES_AGENT",
+  "HERMES_EXEC_ASK",
+  "HERMES_QUIET",
+  "HERMES_RPC_SOCKET",
+  "HERMES_RPC_TOKEN",
+  "HERMES_KERNEL_SENTINEL",
+  "HERMES_KERNEL_PARENT_PROCESS_HANDLE"
+];
 function strippedEnvVars(cli) {
   switch (cli) {
     case "claude":
@@ -889,6 +913,8 @@ function strippedEnvVars(cli) {
       return AGY_STRIPPED_ENV_VARS;
     case "opencode":
       return OPENCODE_STRIPPED_ENV_VARS;
+    case "hermes":
+      return HERMES_STRIPPED_ENV_VARS;
   }
 }
 function filterEnv(base, stripped) {
@@ -922,7 +948,7 @@ function spawnCli(options) {
   }
 }
 function execCli(executable, args, options) {
-  return new Promise((resolve4, reject) => {
+  return new Promise((resolve7, reject) => {
     const launch = launchCommand(executable, args, options.env, { cwd: options.cwd });
     const exited = createDeferred();
     let timedOut = false;
@@ -952,11 +978,11 @@ function execCli(executable, args, options) {
           return;
         }
         if (!error) {
-          resolve4({ stdout, stderr, exitCode: 0 });
+          resolve7({ stdout, stderr, exitCode: 0 });
           return;
         }
         if (typeof error.code === "number" && !error.killed) {
-          resolve4({ stdout, stderr, exitCode: error.code });
+          resolve7({ stdout, stderr, exitCode: error.code });
           return;
         }
         reject(Object.assign(error, { stdout, stderr }));
@@ -1031,12 +1057,12 @@ function terminateTree(kill, exited, { graceMs = SIGTERM_GRACE_MS, unref = false
     } catch {
     }
   };
-  const gaveUp = new Promise((resolve4) => {
+  const gaveUp = new Promise((resolve7) => {
     send("SIGTERM");
     killTimer = setTimeout(() => {
       if (exited.settled) return;
       send("SIGKILL");
-      giveUpTimer = setTimeout(resolve4, graceMs);
+      giveUpTimer = setTimeout(resolve7, graceMs);
       if (unref) giveUpTimer.unref?.();
     }, graceMs);
     if (unref) killTimer.unref?.();
@@ -1351,8 +1377,8 @@ function createInputQueue() {
             continue;
           }
           if (ended) return;
-          await new Promise((resolve4) => {
-            wake = resolve4;
+          await new Promise((resolve7) => {
+            wake = resolve7;
           });
           wake = void 0;
         }
@@ -1547,7 +1573,7 @@ async function createClaudeSession(opts) {
     if (active) return Promise.reject(new Error("Claude session already has an active turn"));
     const { prompt, signal, timeoutMs, ...callbacks } = turnOptions;
     if (signal?.aborted) return Promise.reject(runAborted("claude"));
-    return new Promise((resolve4, reject) => {
+    return new Promise((resolve7, reject) => {
       let timeoutTimer;
       let graceTimer;
       const cleanup = () => {
@@ -1576,7 +1602,7 @@ async function createClaudeSession(opts) {
         mcpPollDeadline: Date.now() + MCP_STATUS_POLL_LIMIT_MS,
         resolve: (result) => {
           cleanup();
-          resolve4(result);
+          resolve7(result);
         },
         reject: (error) => {
           cleanup();
@@ -1726,7 +1752,7 @@ import { deleteSession, forkSession } from "@anthropic-ai/claude-agent-sdk";
 import { spawn as nodeSpawn3 } from "node:child_process";
 
 // package.json
-var version = "0.9.0";
+var version = "0.10.0";
 
 // src/jsonrpc-process.ts
 var DEFAULT_REQUEST_TIMEOUT_MS = 1e4;
@@ -1866,13 +1892,13 @@ function startJsonRpcProcess(options) {
     request(method, params = {}, requestTimeoutMs) {
       if (closed) return Promise.reject(new Error(`${label} is closed`));
       const id = nextId++;
-      return new Promise((resolve4, reject) => {
+      return new Promise((resolve7, reject) => {
         const limit = requestTimeoutMs === void 0 ? timeoutMs : requestTimeoutMs;
         const timer = limit === null ? void 0 : setTimeout(() => {
           pending.delete(id);
           reject(new TimeoutError(`${label} request timed out: ${method}`));
         }, limit);
-        pending.set(id, { resolve: resolve4, reject, timer });
+        pending.set(id, { resolve: resolve7, reject, timer });
         send({ id, method, params });
       });
     },
@@ -2592,17 +2618,18 @@ async function askAcpPermission(input3) {
   const fire = () => answered.abort();
   input3.ended.addEventListener("abort", fire, { once: true });
   try {
-    const answer = await new Promise((resolve4) => {
-      answered.signal.addEventListener("abort", () => resolve4(void 0), { once: true });
+    const answer = await new Promise((resolve7) => {
+      answered.signal.addEventListener("abort", () => resolve7(void 0), { once: true });
       if (input3.ended.aborted) {
-        resolve4(void 0);
+        resolve7(void 0);
         return;
       }
       Promise.resolve().then(() => callback({
         kind,
         toolCall: input3.toolCall,
-        options: choices.map((choice) => ({ id: choice.optionId, name: choice.name ?? choice.optionId, kind: choice.kind ?? "" }))
-      }, { signal: answered.signal })).then((value) => resolve4(value), () => resolve4(void 0));
+        options: choices.map((choice) => ({ id: choice.optionId, name: choice.name ?? choice.optionId, kind: choice.kind ?? "" })),
+        ...input3.paths ? { paths: input3.paths } : {}
+      }, { signal: answered.signal })).then((value) => resolve7(value), () => resolve7(void 0));
     });
     if (answered.signal.aborted) return ACP_CANCELLED;
     if (answer === void 0) return acpRejected(kind, choices);
@@ -3682,14 +3709,14 @@ async function openSession(context) {
   const dbPath = () => isAgyId(sessionId) ? join2(root, "conversations", `${sessionId}.db`) : void 0;
   const sleepAbortable = (ms, signal) => {
     if (signal.aborted) return Promise.resolve(false);
-    return new Promise((resolve4) => {
+    return new Promise((resolve7) => {
       const onAbort = () => {
         clearTimeout(timer);
-        resolve4(false);
+        resolve7(false);
       };
       const timer = setTimeout(() => {
         signal.removeEventListener("abort", onAbort);
-        resolve4(!signal.aborted);
+        resolve7(!signal.aborted);
       }, ms);
       timer.unref?.();
       signal.addEventListener("abort", onAbort, { once: true });
@@ -4608,12 +4635,12 @@ function opencodeRequestError(error, fallback, now = Date.now()) {
   if (error instanceof OpencodeTurnError || error instanceof AbortError) return error;
   if (!(error instanceof Error)) return new OpencodeTurnError(fallback, { cause: error });
   const { code, data } = error;
-  const details = isRecord(data) ? data : {};
-  const status2 = typeof details.status === "number" ? details.status : void 0;
+  const details2 = isRecord(data) ? data : {};
+  const status2 = typeof details2.status === "number" ? details2.status : void 0;
   const message = error.message || fallback;
   const text3 = message.toLowerCase();
   const codeOption = typeof code === "number" || typeof code === "string" ? { code } : {};
-  const retryAfterMs = typeof details.retryAfterMs === "number" && details.retryAfterMs > 0 ? details.retryAfterMs : void 0;
+  const retryAfterMs = typeof details2.retryAfterMs === "number" && details2.retryAfterMs > 0 ? details2.retryAfterMs : void 0;
   if (status2 === 429 || /\b429\b|rate.?limit|quota|usage limit|too many requests|insufficient (credits|balance)/.test(text3)) {
     return new OpencodeTurnError(message, {
       kind: "usage_limit",
@@ -4811,6 +4838,32 @@ function opencodeChildSessionId(call) {
   return void 0;
 }
 
+// src/session-registry.ts
+function createSessionRegistry(busyError) {
+  const open = /* @__PURE__ */ new Map();
+  const reserved = /* @__PURE__ */ new Set();
+  const busy = (key, except) => reserved.has(key) || [...open.get(key) ?? []].some((handle) => handle !== except && handle.busy());
+  return {
+    register(key, handle) {
+      const handles = open.get(key) ?? /* @__PURE__ */ new Set();
+      handles.add(handle);
+      open.set(key, handles);
+      return () => {
+        handles.delete(handle);
+        if (handles.size === 0 && open.get(key) === handles) open.delete(key);
+      };
+    },
+    busy,
+    reserve(key) {
+      if (busy(key)) throw busyError(key);
+      reserved.add(key);
+      return () => {
+        reserved.delete(key);
+      };
+    }
+  };
+}
+
 // src/opencode-session.ts
 var OPENCODE_INTERRUPT_GRACE_MS = 15e3;
 var OPENCODE_REPLY_QUIET_MS = 3e3;
@@ -4824,22 +4877,16 @@ var DELETE_TIMEOUT_MS = 1e4;
 var SETTINGS_RESTORE_MS = 1e4;
 var CHILD_UPDATE = "opencode/session/child_update";
 var CHILD_SESSION_META = "opencode/child-session";
-var openSessions = /* @__PURE__ */ new Map();
-var reservedSessions = /* @__PURE__ */ new Set();
-function opencodeSessionBusy(sessionId) {
-  if (reservedSessions.has(sessionId)) return true;
-  return [...openSessions.get(sessionId) ?? []].some((handle) => handle.busy());
-}
 var sessionBusy = (sessionId) => new OpencodeTurnError(`OpenCode session ${sessionId} is busy`, {
   kind: "invalid_request",
   code: "session_busy"
 });
+var sessions = createSessionRegistry(sessionBusy);
+function opencodeSessionBusy(sessionId) {
+  return sessions.busy(sessionId);
+}
 function reserveOpencodeSession(sessionId) {
-  if (opencodeSessionBusy(sessionId)) throw sessionBusy(sessionId);
-  reservedSessions.add(sessionId);
-  return () => {
-    reservedSessions.delete(sessionId);
-  };
+  return sessions.reserve(sessionId);
 }
 function answeredByAgent(error) {
   return error instanceof Error && typeof error.code === "number";
@@ -5090,7 +5137,7 @@ async function openSession2(context) {
       unlinkCall(parentSessionId, named.callId);
       namedChildren.delete(id);
     }
-    const details = named?.details ?? launchDetails(callId);
+    const details2 = named?.details ?? launchDetails(callId);
     const now = Date.now();
     const child = {
       parentSessionId,
@@ -5100,7 +5147,7 @@ async function openSession2(context) {
         id,
         provider: "opencode",
         ...callId ? { parentToolCallId: callId } : {},
-        ...details,
+        ...details2,
         ...typeof params.title === "string" ? { description: params.title } : {},
         status: "pending",
         startedAt: now,
@@ -5503,7 +5550,7 @@ async function openSession2(context) {
     const response = await client.request("session/set_config_option", { sessionId, configId: option.id, value });
     if (isRecord(response)) applyConfig(response.configOptions);
   };
-  const invalid = (message, code) => new OpencodeTurnError(message, { kind: "invalid_request", code });
+  const invalid2 = (message, code) => new OpencodeTurnError(message, { kind: "invalid_request", code });
   const SETTINGS = ["mode", "model", "thought_level"];
   const applySettings = async (wanted) => {
     const before = new Map(SETTINGS.map((category) => [category, currentValue(category)]));
@@ -5519,14 +5566,14 @@ async function openSession2(context) {
         const option = findOption(configOptions, "mode");
         const modes = option?.values.map((choice) => choice.value) ?? [];
         if (!modes.includes(wanted.mode)) {
-          throw invalid(`OpenCode mode "${wanted.mode}" is not one of ${modes.join(", ") || "none"}`, "mode_unavailable");
+          throw invalid2(`OpenCode mode "${wanted.mode}" is not one of ${modes.join(", ") || "none"}`, "mode_unavailable");
         }
         await change("mode", wanted.mode);
       }
       if (wanted.model !== void 0) {
         const listed = findOption(configOptions, "model")?.values.map((choice) => choice.value) ?? [];
         if (!listed.includes(wanted.model)) {
-          throw invalid(`OpenCode model "${wanted.model}" is not available; choose one of ${listed.join(", ")}`, "model_unavailable");
+          throw invalid2(`OpenCode model "${wanted.model}" is not available; choose one of ${listed.join(", ")}`, "model_unavailable");
         }
         await change("model", wanted.model);
       }
@@ -5535,7 +5582,7 @@ async function openSession2(context) {
         if (levels.includes(wanted.effort)) {
           await change("thought_level", wanted.effort);
         } else if (wanted.strictEffort) {
-          throw invalid(
+          throw invalid2(
             `OpenCode effort "${wanted.effort}" is not offered by ${currentModel() ?? "this model"}${levels.length ? `; choose one of ${levels.join(", ")}` : ""}`,
             "effort_unavailable"
           );
@@ -5704,14 +5751,7 @@ ${prompt}` : prompt
     })().catch((error) => note(`OpenCode session close failed: ${errorMessage(error)}`)).finally(() => closing.resolve());
     return closePromise;
   }
-  const handle = { busy: () => run !== void 0 };
-  const handles = openSessions.get(sessionId) ?? /* @__PURE__ */ new Set();
-  handles.add(handle);
-  openSessions.set(sessionId, handles);
-  function unregister() {
-    handles.delete(handle);
-    if (handles.size === 0 && openSessions.get(sessionId) === handles) openSessions.delete(sessionId);
-  }
+  const unregister = sessions.register(sessionId, { busy: () => run !== void 0 });
   ready = true;
   return {
     get sessionId() {
@@ -5887,6 +5927,1441 @@ async function deleteOpencodeSession(sessionId, options) {
       throw opencodeRequestError(error, "OpenCode could not delete the session");
     }
   });
+}
+
+// src/hermes-session.ts
+import { mkdtemp as mkdtemp3, rm as rm3 } from "node:fs/promises";
+import { tmpdir as tmpdir3 } from "node:os";
+import { join as join4, resolve as resolve5 } from "node:path";
+
+// src/hermes-client.ts
+import { spawn as nodeSpawn6 } from "node:child_process";
+import { resolve as resolve3 } from "node:path";
+var HERMES_MIN_VERSION = "0.23.5";
+var INITIALIZE_TIMEOUT_MS3 = 9e4;
+var CLIENT_INFO4 = { name: "agent-cli-runner", title: "Agent CLI Runner", version };
+var PROFILE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+function hermesAcpArgs(options) {
+  return [...hermesProfileArgs(options.profile), ...options.yolo ? ["--yolo"] : [], "acp"];
+}
+function hermesProfileArgs(profile) {
+  if (profile === void 0) return [];
+  if (!PROFILE.test(profile)) {
+    throw new HermesTurnError(`"${profile}" is not a Hermes profile name`, { kind: "invalid_request", code: "invalid_profile" });
+  }
+  return ["-p", profile];
+}
+function hermesExecutable(cwd, executablePath) {
+  return executablePath && /[\\/]/.test(executablePath) ? resolve3(cwd, executablePath) : executablePath;
+}
+function versionAtLeast(value, minimum) {
+  const parse = (text3) => /^(\d+)\.(\d+)\.(\d+)/.exec(text3)?.slice(1).map(Number);
+  const have = parse(value);
+  const want = parse(minimum);
+  if (!have || !want) return false;
+  for (let index = 0; index < 3; index += 1) {
+    if (have[index] !== want[index]) return have[index] > want[index];
+  }
+  return true;
+}
+function hasHermesCapability(capabilities, group, name) {
+  const section = capabilities[group];
+  return isRecord(section) && (section[name] === true || isRecord(section[name]));
+}
+function details(error) {
+  const data = error.data;
+  return isRecord(data) && typeof data.details === "string" ? data.details : void 0;
+}
+var USAGE_LIMIT = /\b429\b|rate.?limit|quota|usage limit|too many requests|billing|credits? (?:are )?exhausted|insufficient (?:credits|balance|funds)/i;
+var AUTH = /\b401\b|\b403\b|unauthori[sz]ed|sign(?:ing)? in again|log ?in again|refresh token|not logged in|api key|authenticat(?:e|ion) (?:failed|required)|credentials? (?:are )?(?:missing|invalid|expired)/i;
+var GATEWAY_START = /Gateway could not start|no local fallback|Gateway inaccessible|Gateway (?:starting|stopped|draining|restarting)/i;
+var OUTCOME_UNKNOWN = /Gateway disconnected|turn outcome is unknown|unknown_execution|do not resend/i;
+function hermesRequestError(error, fallback, context) {
+  if (error instanceof HermesTurnError || error instanceof AbortError) return error;
+  if (!(error instanceof Error)) return new HermesTurnError(fallback, { cause: error });
+  const code = error.code;
+  const reason = details(error);
+  const message = reason && reason !== "admitted_turn_failed" ? reason : error.message || fallback;
+  const text3 = context.text?.trim();
+  const base = {
+    cause: error,
+    ...context.sessionId ? { sessionId: context.sessionId } : {},
+    ...text3 ? { text: text3 } : {}
+  };
+  if (reason === "not_found") {
+    return new HermesTurnError(`Hermes has no session ${context.sessionId ?? ""}`.trim(), {
+      ...base,
+      kind: "invalid_request",
+      code: "session_not_found"
+    });
+  }
+  if (reason === "model_switch_cancelled") {
+    return new HermesTurnError("Hermes did not switch the model: the switch was declined", {
+      ...base,
+      kind: "invalid_request",
+      code: "model_refused"
+    });
+  }
+  if (reason === "session_busy") {
+    return new HermesTurnError(`Hermes session ${context.sessionId ?? ""} is busy`.trim(), {
+      ...base,
+      kind: "invalid_request",
+      code: "session_busy"
+    });
+  }
+  if (reason === "admitted_turn_failed") {
+    const said = text3 || error.message;
+    if (USAGE_LIMIT.test(said)) return new HermesTurnError(said, { ...base, kind: "usage_limit", code: "admitted_turn_failed" });
+    if (AUTH.test(said)) return new HermesTurnError(said, { ...base, kind: "auth_required", code: "admitted_turn_failed" });
+    return new HermesTurnError(said || "Hermes turn failed", { ...base, code: "admitted_turn_failed" });
+  }
+  if (OUTCOME_UNKNOWN.test(message) && context.phase === "prompt") {
+    return new HermesTurnError(message, { ...base, code: "turn_outcome_unknown" });
+  }
+  if (GATEWAY_START.test(message) || OUTCOME_UNKNOWN.test(message)) {
+    return new HermesTurnError(message, {
+      ...base,
+      code: context.phase === "open" ? "gateway_unavailable" : "turn_outcome_unknown",
+      retryable: context.phase === "open"
+    });
+  }
+  if (code === -32601) return new HermesTurnError(message, { ...base, kind: "unsupported", code });
+  if (code === -32602) return new HermesTurnError(message, { ...base, kind: "invalid_request", code });
+  if (typeof code !== "number") return error;
+  return new HermesTurnError(message, { ...base, code: reason ?? code });
+}
+async function startHermesAcp(options) {
+  const args = hermesAcpArgs(options);
+  if (options.signal?.aborted) throw new AbortError();
+  const { client, whenExited } = startJsonRpcProcess({
+    cli: "hermes",
+    label: "hermes acp",
+    spawnFn: options.spawnFn ?? nodeSpawn6,
+    command: options.executablePath || "hermes",
+    args,
+    cwd: options.cwd,
+    env: options.env,
+    jsonrpcField: true
+  });
+  const abort = () => client.close();
+  options.signal?.addEventListener("abort", abort, { once: true });
+  try {
+    if (options.signal?.aborted) throw new AbortError();
+    const initialized = await raceTimeout(
+      [client.request("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+          elicitation: { form: {} }
+        },
+        clientInfo: CLIENT_INFO4
+      }, null)],
+      INITIALIZE_TIMEOUT_MS3,
+      () => new HermesTurnError("hermes acp initialize timed out", { code: "timeout" })
+    );
+    const result = isRecord(initialized) ? initialized : {};
+    if (result.protocolVersion !== 1) {
+      throw new HermesTurnError(`Hermes chose ACP protocol ${String(result.protocolVersion)}, and this library speaks 1`, {
+        kind: "unsupported",
+        code: "unsupported_protocol"
+      });
+    }
+    const agentInfo2 = isRecord(result.agentInfo) ? result.agentInfo : {};
+    const name = typeof agentInfo2.name === "string" ? agentInfo2.name : void 0;
+    const agentVersion = typeof agentInfo2.version === "string" ? agentInfo2.version : void 0;
+    if (name !== "hermes-agent") {
+      throw new HermesTurnError(`${name ?? "This program"} is not Hermes Agent`, { kind: "unsupported", code: "unsupported_agent" });
+    }
+    if (!agentVersion || !versionAtLeast(agentVersion, HERMES_MIN_VERSION) || agentVersion.startsWith("0.0.0")) {
+      throw new HermesTurnError(
+        `Hermes ${agentVersion ?? "of an unknown version"} is not supported: this library needs Hermes ${HERMES_MIN_VERSION} or newer (run \`hermes update\`)`,
+        { kind: "unsupported", code: "unsupported_version" }
+      );
+    }
+    return {
+      client,
+      whenExited,
+      agent: {
+        version: agentVersion,
+        capabilities: isRecord(result.agentCapabilities) ? result.agentCapabilities : {}
+      }
+    };
+  } catch (error) {
+    client.close();
+    if (options.signal?.aborted) throw new AbortError();
+    throw hermesRequestError(error, "hermes acp failed to start", { phase: "open" });
+  } finally {
+    options.signal?.removeEventListener("abort", abort);
+  }
+}
+
+// src/hermes-items.ts
+var TOOL_NAMES3 = {
+  terminal: "Bash",
+  read_file: "Read",
+  search_files: "Grep",
+  web_search: "WebSearch",
+  web_extract: "WebFetch",
+  write_file: "Write",
+  patch: "Edit",
+  delegate_task: "Task",
+  todo: "TodoWrite"
+};
+var BRIDGE = "tool_call";
+var MAX_TOOL_NAME = 64;
+function sanitize(value) {
+  return value.replace(/[^A-Za-z0-9_]/g, "_");
+}
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function rawName(call) {
+  const title = call.title ?? call.name ?? "";
+  const colon = title.indexOf(":");
+  return (colon >= 0 ? title.slice(0, colon) : title).trim().split(/\s+/)[0] ?? "";
+}
+function preview(call) {
+  const title = call.title ?? "";
+  const colon = title.indexOf(":");
+  const text3 = colon >= 0 ? title.slice(colon + 1).trim() : "";
+  return text3 || void 0;
+}
+function hermesToolName(call, servers = []) {
+  let name = rawName(call);
+  if (name === BRIDGE) {
+    const calls = call.rawInput?.calls;
+    const first = Array.isArray(calls) ? calls[0] : void 0;
+    if (isRecord(first) && typeof first.name === "string" && first.name) name = first.name;
+  }
+  const mapped = Object.hasOwn(TOOL_NAMES3, name) ? TOOL_NAMES3[name] : void 0;
+  if (mapped) return mapped;
+  if (name.startsWith("mcp__editor_") && !(name.length === MAX_TOOL_NAME && /_[0-9a-f]{8}$/.test(name))) {
+    for (const server of servers) {
+      const match = new RegExp(`^mcp__editor_${escapeRegExp(sanitize(server))}_[0-9a-f]{8}__(.+)$`).exec(name);
+      if (match) return `mcp__${server}__${match[1]}`;
+    }
+  }
+  return name;
+}
+function isPermissionCardId(id) {
+  return cardName(id) !== void 0;
+}
+function hermesPaths(call) {
+  const paths = /* @__PURE__ */ new Set();
+  for (const location of call.locations ?? []) {
+    if (typeof location.path === "string" && location.path) paths.add(location.path);
+  }
+  if (Array.isArray(call.content)) {
+    for (const block of call.content) {
+      if (isRecord(block) && block.type === "diff" && typeof block.path === "string" && block.path) {
+        for (const path of block.path.split(",")) if (path.trim()) paths.add(path.trim());
+      }
+    }
+  }
+  return [...paths];
+}
+function cardName(id) {
+  if (id.startsWith("edit-approval-")) return "Edit";
+  if (id.startsWith("perm-check-")) return "Bash";
+  if (id.startsWith("model-confirm-")) return "ModelSwitch";
+  if (id.startsWith("clarify-")) return "Question";
+  return void 0;
+}
+function hermesToolUse(call, servers = []) {
+  const card = cardName(call.toolCallId);
+  const summary = (card ? call.title : preview(call)) ?? hermesPaths(call)[0];
+  return {
+    callId: call.toolCallId,
+    name: card ?? hermesToolName(call, servers),
+    ...summary ? { summary } : {},
+    ...call.rawInput ? { input: call.rawInput } : {}
+  };
+}
+function hermesToolResult(call) {
+  return acpToolResult(call, void 0, { preferContent: call.rawOutput === void 0 });
+}
+function hermesUsageTotals(usage) {
+  if (!isRecord(usage)) return void 0;
+  if (usage.inputTokens === void 0 && usage.outputTokens === void 0) return void 0;
+  const cachedReadTokens = toTokenCount(usage.cachedReadTokens);
+  const outputTokens = toTokenCount(usage.outputTokens);
+  const total = toTokenCount(usage.totalTokens);
+  const inputTokens = Math.max(toTokenCount(usage.inputTokens), total - cachedReadTokens - outputTokens);
+  if (inputTokens + cachedReadTokens + outputTokens === 0) return void 0;
+  return { inputTokens, cachedReadTokens, outputTokens };
+}
+var CONTEXT_READ_SHARE = 0.9;
+function hermesTurnUsage(current, previous, context, model) {
+  if (!current || !previous) return void 0;
+  const read = current.inputTokens + current.cachedReadTokens - previous.inputTokens - previous.cachedReadTokens;
+  const reset = current.inputTokens < previous.inputTokens || current.cachedReadTokens < previous.cachedReadTokens || current.outputTokens < previous.outputTokens || context !== void 0 && read < context.used * CONTEXT_READ_SHARE;
+  const base = reset ? { inputTokens: 0, cachedReadTokens: 0, outputTokens: 0 } : previous;
+  const inputTokens = current.inputTokens - base.inputTokens;
+  const cachedInputTokens = current.cachedReadTokens - base.cachedReadTokens;
+  return tokenUsage(
+    {
+      contextTokens: context?.used ?? inputTokens + cachedInputTokens,
+      inputTokens,
+      cachedInputTokens,
+      outputTokens: current.outputTokens - base.outputTokens
+    },
+    model,
+    context?.size
+  );
+}
+var NO_USAGE = Object.freeze({ inputTokens: 0, cachedReadTokens: 0, outputTokens: 0 });
+
+// src/hermes-sessions.ts
+import { resolve as resolve4 } from "node:path";
+function defaultHermesExec(executablePath = "hermes") {
+  return (args, options) => execCli(executablePath, args, options);
+}
+function hermesSessionKey(profile, sessionId) {
+  return `${profile ?? "default"}\0${sessionId}`;
+}
+var idOf = (key) => key.slice(key.indexOf("\0") + 1);
+function hermesSessionBusyError(sessionId) {
+  return new HermesTurnError(`Hermes session ${sessionId} is busy`, { kind: "invalid_request", code: "session_busy", sessionId });
+}
+var hermesSessions = createSessionRegistry((key) => hermesSessionBusyError(idOf(key)));
+var SESSION_ID2 = /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,}$/;
+var FULL_SESSION_ID = /^local-[0-9a-f]{64}$/;
+function assertHermesSessionId(sessionId, { full = false } = {}) {
+  if (!(full ? FULL_SESSION_ID : SESSION_ID2).test(sessionId)) {
+    throw new HermesTurnError(
+      full ? `"${sessionId}" is not a whole Hermes session id (local-<64 hex>)` : `"${sessionId}" is not a Hermes session id`,
+      { kind: "invalid_request", code: "invalid_session_id" }
+    );
+  }
+}
+var FORK_TIMEOUT_MS = 6e4;
+var DELETE_TIMEOUT_MS2 = 3e4;
+var DELETE_RETRY_MS = [250, 500, 1e3, 2e3];
+async function forkHermesSession(sessionId, options) {
+  assertHermesSessionId(sessionId);
+  if (options.signal?.aborted) throw new AbortError();
+  const release = hermesSessions.reserve(hermesSessionKey(options.profile, sessionId));
+  const cwd = resolve4(options.cwd);
+  const timeoutMs = options.timeoutMs ?? FORK_TIMEOUT_MS;
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  options.signal?.addEventListener("abort", stop, { once: true });
+  const deadline = setTimeout(stop, timeoutMs);
+  deadline.unref?.();
+  try {
+    const started = await startHermesAcp({
+      cwd,
+      env: childEnv("hermes", options.env ?? process.env),
+      signal: controller.signal,
+      ...options.profile !== void 0 ? { profile: options.profile } : {},
+      ...options.executablePath ? { executablePath: options.executablePath } : {},
+      ...options.spawnFn ? { spawnFn: options.spawnFn } : {}
+    });
+    const close = () => started.client.close();
+    controller.signal.addEventListener("abort", close, { once: true });
+    try {
+      let forked;
+      try {
+        forked = await started.client.request("session/fork", { sessionId, cwd, mcpServers: [] }, timeoutMs);
+      } catch (error) {
+        throw hermesRequestError(error, "Hermes could not fork the session", { phase: "open", sessionId });
+      }
+      const id = isRecord(forked) && typeof forked.sessionId === "string" ? forked.sessionId : "";
+      if (!id) throw new HermesTurnError(`Hermes returned no session id for the fork of ${sessionId}`, { sessionId });
+      return id;
+    } finally {
+      controller.signal.removeEventListener("abort", close);
+      started.client.close();
+      await started.whenExited;
+    }
+  } catch (error) {
+    if (options.signal?.aborted) throw new AbortError();
+    if (controller.signal.aborted) throw new HermesTurnError(`Forking Hermes session ${sessionId} timed out`, { code: "timeout", sessionId });
+    throw error;
+  } finally {
+    clearTimeout(deadline);
+    options.signal?.removeEventListener("abort", stop);
+    release();
+  }
+}
+var sleep = (ms, signal) => new Promise((done) => {
+  const finish = () => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", finish);
+    done();
+  };
+  const timer = setTimeout(finish, ms);
+  signal?.addEventListener("abort", finish, { once: true });
+});
+async function deleteHermesSession(sessionId, options = {}) {
+  assertHermesSessionId(sessionId, { full: true });
+  if (options.signal?.aborted) throw new AbortError();
+  const release = hermesSessions.reserve(hermesSessionKey(options.profile, sessionId));
+  try {
+    await deleteReserved(sessionId, options);
+  } finally {
+    release();
+  }
+}
+async function deleteReserved(sessionId, options) {
+  assertHermesSessionId(sessionId, { full: true });
+  const exec = options.exec ?? defaultHermesExec(options.executablePath);
+  const env = childEnv("hermes", options.env ?? process.env);
+  const args = [...hermesProfileArgs(options.profile), "sessions", "delete", sessionId, "--yes"];
+  for (let attempt = 0; ; attempt += 1) {
+    if (options.signal?.aborted) throw new AbortError();
+    let result;
+    try {
+      result = await exec(args, { env, timeoutMs: options.timeoutMs ?? DELETE_TIMEOUT_MS2 });
+    } catch (error) {
+      throw new HermesTurnError(`Could not run hermes sessions delete ${sessionId}: ${errorMessage(error)}`, { cause: error, sessionId });
+    }
+    const output = `${result.stdout}
+${result.stderr}`.trim();
+    if (result.exitCode === 0) {
+      if (output.includes(`'${sessionId}'`)) return;
+      throw new HermesTurnError(`Hermes did not confirm deleting session ${sessionId}: ${output || "no output"}`, { sessionId });
+    }
+    if (/^No session '/m.test(output)) {
+      throw new HermesTurnError(`Hermes has no session ${sessionId}`, { kind: "invalid_request", code: "session_not_found", sessionId });
+    }
+    const busy = /Cannot delete active session|queued or running turn|session_busy/i.test(output);
+    const delay = DELETE_RETRY_MS[attempt];
+    if (busy && delay !== void 0) {
+      await sleep(delay, options.signal);
+      continue;
+    }
+    if (busy) {
+      throw new HermesTurnError(`Hermes session ${sessionId} is still active, so it was not deleted`, {
+        kind: "invalid_request",
+        code: "session_busy",
+        sessionId
+      });
+    }
+    throw new HermesTurnError(`Hermes did not delete session ${sessionId}: ${output || `exit code ${result.exitCode}`}`, {
+      sessionId,
+      exitCode: result.exitCode
+    });
+  }
+}
+
+// src/hermes-session.ts
+var HERMES_INTERRUPT_GRACE_MS = 15e3;
+var HERMES_REPLY_QUIET_MS = 3e3;
+var MAX_TIMER_MS2 = 2147483647;
+var OPEN_TIMEOUT_MS3 = 9e4;
+var SETTING_TIMEOUT_MS = 1e4;
+var MODEL_SWITCH_TIMEOUT_MS = 5 * 6e4;
+var SETTINGS_RESTORE_MS2 = 1e4;
+var MODE_POLICIES = {
+  default: "ask",
+  accept_edits: "workspace_session",
+  dont_ask: "session"
+};
+var POLICY_MODES = Object.fromEntries(
+  Object.entries(MODE_POLICIES).map(([mode, policy2]) => [policy2, mode])
+);
+var INHERITED_EFFORT = "default";
+var NO_TOOLS = "No tools available.";
+var NOTHING_COMPRESSED = /^No changes from compression\b|nothing to compress/i;
+var TOOLS_CHECK_MS = 3e4;
+function positive2(name, value) {
+  if (value !== void 0 && !(Number.isFinite(value) && value > 0 && value <= MAX_TIMER_MS2)) {
+    throw new Error(`${name} must be a positive number of milliseconds, at most ${MAX_TIMER_MS2}`);
+  }
+}
+var invalid = (message, code) => new HermesTurnError(message, { kind: "invalid_request", code });
+function validate2(options) {
+  positive2("interruptGraceMs", options.interruptGraceMs);
+  positive2("replyQuietMs", options.replyQuietMs);
+  if (options.forkSessionId && options.resumeSessionId) throw invalid("A Hermes session cannot both resume and fork a session", "invalid_options");
+  if (options.resumeSessionId) assertHermesSessionId(options.resumeSessionId);
+  if (options.forkSessionId) assertHermesSessionId(options.forkSessionId);
+  if (options.ephemeral && options.resumeSessionId) throw invalid("ephemeral Hermes sessions cannot resume a session", "invalid_options");
+  if (options.dangerouslySkipPermissions && (options.resumeSessionId || options.forkSessionId)) {
+    throw invalid("dangerouslySkipPermissions applies to new Hermes sessions only, not a resume or fork", "invalid_options");
+  }
+  const sanitized = /* @__PURE__ */ new Map();
+  for (const server of options.mcpServers ?? []) {
+    const key = server.name.replace(/[^A-Za-z0-9_]/g, "_");
+    const other = sanitized.get(key);
+    if (other !== void 0) {
+      throw invalid(`MCP servers "${other}" and "${server.name}" read the same to Hermes; rename one`, "invalid_options");
+    }
+    sanitized.set(key, server.name);
+  }
+  if (options.isolated) {
+    if (options.profile === void 0) {
+      throw new HermesTurnError("isolated Hermes runs need a tool-free profile (`profile`)", { kind: "unsupported", code: "isolated_unsupported" });
+    }
+    if (options.resumeSessionId || options.forkSessionId) throw invalid("isolated Hermes runs cannot resume or fork a session", "invalid_options");
+    if (options.mcpServers?.length) throw invalid("isolated Hermes runs cannot take MCP servers", "invalid_options");
+    if (options.dangerouslySkipPermissions) throw invalid("isolated Hermes runs cannot skip permissions", "invalid_options");
+  }
+}
+async function createHermesSession(input3) {
+  validate2(input3);
+  const env = childEnv("hermes", input3.env ?? process.env);
+  const executablePath = hermesExecutable(input3.cwd, input3.executablePath);
+  const options = executablePath ? { ...input3, executablePath } : input3;
+  const cwd = options.isolated ? await mkdtemp3(join4(tmpdir3(), "agent-cli-runner-hermes-")) : resolve5(options.cwd);
+  const removeTempCwd = async () => {
+    if (options.isolated) await rm3(cwd, { recursive: true, force: true }).catch(() => {
+    });
+  };
+  let started;
+  try {
+    started = await startHermesAcp({
+      cwd,
+      env,
+      ...options.profile !== void 0 ? { profile: options.profile } : {},
+      ...options.dangerouslySkipPermissions ? { yolo: true } : {},
+      ...options.executablePath ? { executablePath: options.executablePath } : {},
+      ...options.spawnFn ? { spawnFn: options.spawnFn } : {},
+      ...options.signal ? { signal: options.signal } : {}
+    });
+  } catch (error) {
+    await removeTempCwd();
+    throw error;
+  }
+  const { client } = started;
+  const abort = () => client.close();
+  options.signal?.addEventListener("abort", abort, { once: true });
+  const owned = [];
+  const cleanup = createCleanup(options, env, owned);
+  try {
+    if (options.signal?.aborted) throw new AbortError();
+    return await openSession3({ options, cwd, started, owned, cleanup, removeTempCwd });
+  } catch (error) {
+    client.close();
+    await started.whenExited;
+    await cleanup();
+    await removeTempCwd();
+    throw options.signal?.aborted ? new AbortError() : error;
+  } finally {
+    options.signal?.removeEventListener("abort", abort);
+  }
+}
+function createCleanup(options, env, owned) {
+  return async () => {
+    for (const sessionId of owned.splice(0)) {
+      try {
+        await deleteReserved(sessionId, {
+          env,
+          ...options.profile !== void 0 ? { profile: options.profile } : {},
+          ...options.executablePath ? { executablePath: options.executablePath } : {},
+          ...options.exec ? { exec: options.exec } : {}
+        });
+      } catch (error) {
+        safeCallback(() => options.onDiagnostic?.(`Could not delete Hermes session ${sessionId}: ${errorMessage(error)}`));
+      }
+    }
+  };
+}
+async function openSession3(context) {
+  const { options, cwd, started } = context;
+  const { client, whenExited, agent } = started;
+  const isolated = options.isolated === true;
+  const yolo = options.dangerouslySkipPermissions === true;
+  const interruptGraceMs = options.interruptGraceMs ?? HERMES_INTERRUPT_GRACE_MS;
+  const replyQuietMs = options.replyQuietMs ?? HERMES_REPLY_QUIET_MS;
+  const servers = (options.mcpServers ?? []).map((server) => server.name);
+  const note = (message) => safeCallback(() => options.onDiagnostic?.(message));
+  const owns = isolated || options.ephemeral === true || options.forkSessionId !== void 0;
+  if (options.resumeSessionId && !agent.capabilities.loadSession && !hasHermesCapability(agent.capabilities, "sessionCapabilities", "resume")) {
+    throw new HermesTurnError("This Hermes cannot resume sessions", { kind: "unsupported", code: "resume_unsupported" });
+  }
+  if (options.forkSessionId && !hasHermesCapability(agent.capabilities, "sessionCapabilities", "fork")) {
+    throw new HermesTurnError("This Hermes cannot fork sessions", { kind: "unsupported", code: "fork_unsupported" });
+  }
+  let sessionId = options.resumeSessionId ?? "";
+  let opening = true;
+  let ready = false;
+  let closed = false;
+  let clientDead = false;
+  let closePromise;
+  let configOptions = [];
+  const toolCalls = /* @__PURE__ */ new Map();
+  let lastContext;
+  let totals;
+  let run;
+  let sessionSettings = false;
+  const sessionEnded = new AbortController();
+  let unregister = () => {
+  };
+  let quietUntilPrompt = false;
+  let quietTimer;
+  const currentValue = (category) => findOption(configOptions, category)?.currentValue;
+  const currentModel = () => currentValue("model");
+  const currentMode = () => {
+    const policy2 = currentValue("mode");
+    return policy2 === void 0 ? void 0 : POLICY_MODES[policy2] ?? policy2;
+  };
+  const applyConfig = (value) => {
+    const parsed = parseConfigOptions(value);
+    if (parsed) configOptions = parsed;
+  };
+  const flush = (target) => {
+    const message = target.buffer;
+    target.buffer = "";
+    delete target.bufferMessageId;
+    if (!message.trim()) return;
+    target.lastMessage = message;
+    safeCallback(() => target.callbacks.onAssistantText?.(message));
+  };
+  const clearQuiet = () => {
+    if (quietTimer) clearTimeout(quietTimer);
+    quietTimer = void 0;
+  };
+  const finish = (target, outcome) => {
+    if (target.done.settled) return;
+    if (run === target) {
+      run = void 0;
+      clearQuiet();
+    }
+    target.ended.abort();
+    if (target.kind !== "continuation") restoreBaseline(target);
+    if (outcome.result) {
+      const usage = outcome.result.usage;
+      if (usage && usage !== target.usage) safeCallback(() => target.callbacks.onUsage?.(usage));
+      target.done.resolve(outcome.result);
+    } else {
+      target.done.reject(outcome.error ?? new HermesTurnError("Hermes turn ended", { sessionId }));
+    }
+    if (target.onEnd) {
+      const end = target.onEnd;
+      safeCallback(() => end(outcome.result ? { result: outcome.result } : { error: outcome.error ?? new Error("ended") }));
+    }
+  };
+  async function closeWith(reason) {
+    if (run) finish(run, { error: reason });
+    await close();
+  }
+  const result = (target, usage) => ({
+    text: target.kind === "compact" ? "" : target.lastMessage,
+    exitCode: 0,
+    sessionId,
+    ...usage ? { usage } : {}
+  });
+  const armQuiet = (target) => {
+    if (target.kind !== "continuation") return;
+    clearQuiet();
+    quietTimer = setTimeout(() => {
+      quietTimer = void 0;
+      if (run !== target || target.done.settled) return;
+      if (target.openTools.size > 0 || target.pendingAsks > 0) {
+        armQuiet(target);
+        return;
+      }
+      flush(target);
+      finish(target, { result: result(target, target.usage) });
+    }, replyQuietMs);
+    quietTimer.unref?.();
+  };
+  const startContinuation = (reason) => {
+    if (quietUntilPrompt || closed || opening || !options.onContinuation) return void 0;
+    let handlers;
+    try {
+      handlers = options.onContinuation({ reason });
+    } catch {
+      handlers = void 0;
+    }
+    if (!handlers) return void 0;
+    const continuation = newRun("continuation", handlers);
+    if (handlers.onEnd) continuation.onEnd = handlers.onEnd;
+    run = continuation;
+    armQuiet(continuation);
+    return continuation;
+  };
+  const withText = (error, target) => {
+    const text3 = (target.lastMessage || target.said).trim();
+    if (!(error instanceof HermesTurnError)) {
+      return new HermesTurnError(error.message, { cause: error, sessionId, ...text3 ? { text: text3 } : {} });
+    }
+    if (!text3 || error.text !== void 0) return error;
+    return new HermesTurnError(error.message, {
+      kind: error.kind,
+      retryable: error.retryable,
+      ...error.code !== void 0 ? { code: error.code } : {},
+      ...error.resetAt !== void 0 ? { resetAt: error.resetAt } : {},
+      ...error.stopReason !== void 0 ? { stopReason: error.stopReason } : {},
+      sessionId,
+      text: text3,
+      cause: error.cause ?? error
+    });
+  };
+  const promptAnswered = (target, response, error) => {
+    target.prompting = false;
+    if (target.cancelGrace) clearTimeout(target.cancelGrace);
+    delete target.cancelGrace;
+    target.answered?.resolve();
+    if (target.done.settled) return;
+    flush(target);
+    const record2 = isRecord(response) ? response : {};
+    const stopReason = typeof record2.stopReason === "string" ? record2.stopReason : "";
+    const current = hermesUsageTotals(record2.usage);
+    const turnUsage = hermesTurnUsage(current, totals, target.promptContext, currentModel());
+    if (current) totals = current;
+    const failure = error === void 0 ? void 0 : withText(hermesRequestError(error, "Hermes prompt failed", { phase: "prompt", sessionId, text: target.lastMessage || target.said }), target);
+    if (failure instanceof HermesTurnError && failure.code === "turn_outcome_unknown") {
+      finish(target, { error: failure });
+      return;
+    }
+    if (target.interruption) {
+      quietUntilPrompt = false;
+      finish(target, { error: target.interruption });
+      return;
+    }
+    if (target.steer !== void 0 && failure === void 0) {
+      const text3 = target.steer;
+      delete target.steer;
+      target.cancelRequested = false;
+      target.slash = text3.trimStart().startsWith("/");
+      target.lastMessage = "";
+      target.said = "";
+      sendPrompt(target, [{ type: "text", text: text3 }]);
+      return;
+    }
+    if (failure !== void 0) {
+      if (target.kind === "compact") {
+        const reason = failure.message;
+        safeCallback(() => target.callbacks.onCompactionFailed?.({ trigger: "manual", error: reason }));
+        finish(target, { error: new HermesTurnError(`Hermes did not compact the session: ${reason}`, { code: "compaction_failed", sessionId, cause: failure }) });
+        return;
+      }
+      finish(target, { error: failure });
+      return;
+    }
+    if (target.kind === "compact" && stopReason === "end_turn") {
+      const reply = target.lastMessage.trim();
+      if (!reply || NOTHING_COMPRESSED.test(reply)) {
+        const reason = reply || "Hermes compressed nothing";
+        safeCallback(() => target.callbacks.onCompactionFailed?.({ trigger: "manual", error: reason }));
+        finish(target, {
+          error: new HermesTurnError(`Hermes did not compact the session: ${reason}`, { code: "compaction_failed", stopReason, sessionId, text: reply })
+        });
+        return;
+      }
+      const after = target.usage?.contextTokens;
+      safeCallback(() => target.callbacks.onCompaction?.({
+        trigger: "manual",
+        ...target.contextBefore !== void 0 ? { preTokens: target.contextBefore } : {},
+        ...after !== void 0 && after !== target.contextBefore ? { postTokens: after } : {}
+      }));
+      finish(target, { result: result(target, target.usage) });
+      return;
+    }
+    if (stopReason === "end_turn") {
+      const usage = turnUsage ?? target.usage;
+      finish(target, { result: result(target, usage) });
+      return;
+    }
+    finish(target, {
+      error: withText(new HermesTurnError(
+        stopReason === "cancelled" ? "Hermes cancelled the turn" : `Hermes stopped the turn: ${stopReason || "no stop reason"}`,
+        { stopReason, sessionId }
+      ), target)
+    });
+  };
+  const sendPrompt = (target, blocks) => {
+    target.prompting = true;
+    target.answered = createDeferred();
+    delete target.promptContext;
+    quietUntilPrompt = false;
+    client.request("session/prompt", { sessionId, prompt: blocks }, null).then(
+      (response) => promptAnswered(target, response),
+      (error) => promptAnswered(target, void 0, error)
+    );
+  };
+  const cancelPrompt = (target, cause) => {
+    target.cancelRequested = true;
+    client.notify("session/cancel", { sessionId });
+    if (target.cancelGrace) return;
+    target.cancelGrace = setTimeout(() => {
+      delete target.cancelGrace;
+      if (target.done.settled) return;
+      void closeWith(new HermesTurnError(
+        `Hermes did not confirm the cancel within ${interruptGraceMs}ms; the viewer was stopped, and the turn may still run on the gateway`,
+        { code: "cancel_unconfirmed", sessionId, ...cause ? { cause } : {} }
+      ));
+    }, interruptGraceMs);
+    target.cancelGrace.unref?.();
+  };
+  const interrupt = (target, error) => {
+    if (target.done.settled) return;
+    target.interruption = error;
+    target.ended.abort();
+    if (!target.prompting) {
+      finish(target, { error });
+      return;
+    }
+    quietUntilPrompt = true;
+    cancelPrompt(target, error);
+  };
+  const handleTool = (target, update) => {
+    const id = typeof update.toolCallId === "string" ? update.toolCallId : void 0;
+    if (!id || isPermissionCardId(id)) return;
+    const merged = mergeAcpToolCall(toolCalls.get(id), update);
+    if (!merged) return;
+    toolCalls.set(id, merged);
+    if (!target.toolUses.has(id)) {
+      target.toolUses.add(id);
+      flush(target);
+      if (isolated) {
+        client.notify("session/cancel", { sessionId });
+        void closeWith(new HermesTurnError("The isolated Hermes run tried to use a tool", { code: "tool_used", sessionId }));
+        return;
+      }
+      const use = hermesToolUse(merged, servers);
+      safeCallback(() => target.callbacks.onToolUse?.(use));
+    }
+    if (!isTerminalToolStatus(merged.status)) {
+      target.openTools.add(id);
+      return;
+    }
+    target.openTools.delete(id);
+    if (!target.toolResults.has(id)) {
+      const info = hermesToolResult(merged);
+      if (info) {
+        target.toolResults.add(id);
+        safeCallback(() => target.callbacks.onToolResult?.(info));
+      }
+    }
+    if (target.toolResults.has(id)) toolCalls.delete(id);
+  };
+  const OUTPUT = /* @__PURE__ */ new Set(["agent_message_chunk", "tool_call", "tool_call_update", "plan"]);
+  const handleUpdate = (update) => {
+    const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
+    switch (kind) {
+      case "config_option_update":
+        applyConfig(update.configOptions);
+        return;
+      case "usage_update": {
+        const used = typeof update.used === "number" ? update.used : void 0;
+        if (used === void 0) return;
+        lastContext = { used, ...typeof update.size === "number" && update.size > 0 ? { size: update.size } : {} };
+        const target2 = run;
+        if (!target2 || opening) return;
+        if (target2.prompting) target2.promptContext = lastContext;
+        const snapshot2 = acpUsage(update, currentModel());
+        target2.usage = snapshot2;
+        safeCallback(() => target2.callbacks.onUsage?.(snapshot2));
+        return;
+      }
+      default:
+        break;
+    }
+    if (opening || !OUTPUT.has(kind)) return;
+    const target = run ?? startContinuation("output");
+    if (!target || quietUntilPrompt && target.kind !== "continuation") return;
+    switch (kind) {
+      case "agent_message_chunk": {
+        const content = isRecord(update.content) ? update.content : void 0;
+        const text3 = typeof content?.text === "string" ? content.text : "";
+        if (!text3) break;
+        target.said += text3;
+        const messageId = typeof update.messageId === "string" ? update.messageId : target.slash ? "slash" : void 0;
+        if (!messageId) break;
+        if (target.bufferMessageId && messageId !== target.bufferMessageId) flush(target);
+        target.bufferMessageId = messageId;
+        target.buffer += text3;
+        safeCallback(() => target.callbacks.onAssistantTextDelta?.(text3));
+        break;
+      }
+      case "tool_call":
+      case "tool_call_update":
+        handleTool(target, update);
+        break;
+      case "plan": {
+        const plan = acpPlanToolUse(sessionId, update);
+        if (plan) safeCallback(() => target.callbacks.onToolUse?.(plan));
+        break;
+      }
+      default:
+        break;
+    }
+    if (run === target) armQuiet(target);
+  };
+  client.onNotification((method, params) => {
+    if (method !== "session/update" || !isRecord(params)) return;
+    if (sessionId && params.sessionId !== sessionId) return;
+    if (isRecord(params.update)) handleUpdate(params.update);
+  });
+  const answerer = () => {
+    if (opening || sessionSettings) return { session: true, ended: sessionEnded.signal };
+    const target = run ?? startContinuation("permission");
+    return target ? { target, session: true, ended: target.ended.signal } : { session: false, ended: sessionEnded.signal };
+  };
+  const askPermission = async (params) => {
+    const choices = permissionOptions(params.options);
+    if (yolo) {
+      const id = choices.find((choice) => choice.kind === "allow_once")?.optionId;
+      return id ? acpSelected(id) : acpRejected("approval", choices);
+    }
+    if (isolated) return acpRejected("approval", choices);
+    const update = isRecord(params.toolCall) ? params.toolCall : {};
+    const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : "";
+    const call = mergeAcpToolCall(toolCalls.get(toolCallId), update) ?? { toolCallId: toolCallId || "permission" };
+    const { target, session, ended } = answerer();
+    const callback = target?.callbacks.onPermissionRequest ?? (session ? options.onPermissionRequest : void 0);
+    if (target) target.pendingAsks += 1;
+    try {
+      const paths = hermesPaths(call);
+      const response = await askAcpPermission({
+        kind: "approval",
+        toolCall: hermesToolUse(call, servers),
+        choices,
+        ...callback ? { callback } : {},
+        ...paths.length ? { paths } : {},
+        ended
+      });
+      return response === ACP_CANCELLED ? acpRejected("approval", choices) : response;
+    } finally {
+      if (target) {
+        target.pendingAsks -= 1;
+        if (run === target) armQuiet(target);
+      }
+    }
+  };
+  const askQuestion = async (params) => {
+    if (isolated) return { action: "decline" };
+    const { target, session, ended } = answerer();
+    const callback = target?.callbacks.onMcpElicitation ?? (session ? options.onMcpElicitation : void 0);
+    const message = typeof params.message === "string" ? params.message : "";
+    const request = params.mode === "url" && typeof params.url === "string" ? { serverName: "hermes", message, mode: "url", url: params.url } : { serverName: "hermes", message, mode: "form", requestedSchema: isRecord(params.requestedSchema) ? params.requestedSchema : {} };
+    if (target) target.pendingAsks += 1;
+    try {
+      return await answerMcpElicitation(callback, request, [ended]);
+    } finally {
+      if (target) {
+        target.pendingAsks -= 1;
+        if (run === target) armQuiet(target);
+      }
+    }
+  };
+  client.onServerRequest(async (request) => {
+    const params = isRecord(request.params) ? request.params : {};
+    const foreign = Boolean(sessionId) && typeof params.sessionId === "string" && params.sessionId !== sessionId;
+    if (request.method === "session/request_permission") {
+      return foreign ? acpRejected("approval", permissionOptions(params.options)) : askPermission(params);
+    }
+    if (request.method === "elicitation/create") return foreign ? { action: "decline" } : askQuestion(params);
+    throw new UnsupportedServerRequestError(request.method);
+  });
+  client.onStderr((chunk) => {
+    const target = run;
+    if (target) safeCallback(() => target.callbacks.onStderr?.(chunk));
+  });
+  client.onClose((error) => {
+    clientDead = true;
+    sessionEnded.abort();
+    if (run) {
+      const target = run;
+      finish(target, {
+        error: target.prompting ? new HermesTurnError(`hermes acp exited during the turn, whose outcome is unknown: ${error.message}`, {
+          code: "turn_outcome_unknown",
+          sessionId,
+          cause: error
+        }) : error
+      });
+    }
+    if (ready) void close();
+  });
+  const defaults = {};
+  let pendingSettings = Promise.resolve();
+  let baseline = {};
+  let turnChanged;
+  let restoring = 0;
+  const sessionEffort = () => options.effort ?? (options.resumeSessionId || options.forkSessionId ? void 0 : INHERITED_EFFORT);
+  const setOption = async (option, value) => {
+    const response = await client.request("session/set_config_option", { sessionId, configId: option.id, value }, SETTING_TIMEOUT_MS);
+    if (isRecord(response)) applyConfig(response.configOptions);
+  };
+  const countsRestart = () => {
+    totals = NO_USAGE;
+  };
+  const switchModel = async (model) => {
+    const option = findOption(configOptions, "model");
+    if (option?.currentValue === model) return;
+    if (option?.values.some((choice) => choice.value === model)) {
+      const response = await client.request("session/set_config_option", { sessionId, configId: option.id, value: model }, MODEL_SWITCH_TIMEOUT_MS);
+      if (isRecord(response)) applyConfig(response.configOptions);
+    } else {
+      await client.request("session/set_model", { sessionId, modelId: model }, MODEL_SWITCH_TIMEOUT_MS);
+    }
+    countsRestart();
+  };
+  const snapshot = () => ({
+    model: currentModel(),
+    effort: currentValue("thought_level"),
+    serviceTier: findOption(configOptions, "service_tier")?.currentValue,
+    mode: currentMode()
+  });
+  const applySettings = async (wanted) => {
+    if (wanted.mode !== void 0) {
+      const policy2 = MODE_POLICIES[wanted.mode];
+      const option = findOption(configOptions, "mode");
+      if (!policy2 || !option?.values.some((choice) => choice.value === policy2)) {
+        throw invalid(`Hermes mode "${wanted.mode}" is not one of ${Object.keys(MODE_POLICIES).join(", ")}`, "mode_unavailable");
+      }
+    }
+    if (wanted.effort !== void 0 && wanted.effort !== INHERITED_EFFORT) {
+      const levels = findOption(configOptions, "thought_level")?.values.map((choice) => choice.value) ?? [];
+      if (!levels.includes(wanted.effort)) {
+        throw invalid(`Hermes effort "${wanted.effort}" is not one of ${levels.join(", ") || "none"}`, "effort_unavailable");
+      }
+    }
+    const before = snapshot();
+    let touched = false;
+    const change = async (category, value) => {
+      const option = findOption(configOptions, category);
+      if (!option || option.currentValue === value) return;
+      touched = true;
+      await setOption(option, value);
+      if (category === "thought_level") countsRestart();
+    };
+    try {
+      if (wanted.model !== void 0 && wanted.model !== currentModel()) {
+        touched = true;
+        await switchModel(wanted.model);
+      }
+      if (wanted.serviceTier !== void 0) {
+        const tiers = findOption(configOptions, "service_tier")?.values.map((choice) => choice.value) ?? [];
+        if (!tiers.includes(wanted.serviceTier)) {
+          throw invalid(
+            `Hermes service tier "${wanted.serviceTier}" is not offered by ${currentModel() ?? "this model"}${tiers.length ? `; choose one of ${tiers.join(", ")}` : ""}`,
+            "service_tier_unavailable"
+          );
+        }
+      }
+      if (wanted.mode !== void 0) await change("mode", MODE_POLICIES[wanted.mode]);
+      if (wanted.effort !== void 0) await change("thought_level", wanted.effort);
+      if (wanted.serviceTier !== void 0) await change("service_tier", wanted.serviceTier);
+    } catch (error) {
+      if (error instanceof TimeoutError) {
+        if (ready) void closeWith(error);
+        throw error;
+      }
+      if (touched) {
+        try {
+          if (before.model !== void 0 && currentModel() !== before.model) await switchModel(before.model);
+          for (const [category, value] of [
+            ["mode", before.mode === void 0 ? void 0 : MODE_POLICIES[before.mode]],
+            ["thought_level", wanted.effort !== void 0 && currentValue("thought_level") !== before.effort ? sessionEffort() ?? before.effort : void 0],
+            ["service_tier", before.serviceTier]
+          ]) {
+            const option = findOption(configOptions, category);
+            const offered = value === INHERITED_EFFORT || option?.values.some((choice) => choice.value === value);
+            if (option && value !== void 0 && option.currentValue !== value && offered) {
+              await setOption(option, value);
+              if (category === "thought_level") countsRestart();
+            }
+          }
+        } catch (restoreError) {
+          if (ready) void closeWith(hermesRequestError(restoreError, "Hermes could not restore the session's settings", { phase: "open", sessionId }));
+        }
+      }
+      throw error;
+    }
+  };
+  const openParams = { cwd, mcpServers: acpMcpServers(isolated ? [] : options.mcpServers ?? []) };
+  let opened;
+  try {
+    opened = options.forkSessionId ? await client.request("session/fork", { sessionId: options.forkSessionId, ...openParams }, OPEN_TIMEOUT_MS3) : options.resumeSessionId ? await client.request("session/load", { sessionId: options.resumeSessionId, ...openParams }, OPEN_TIMEOUT_MS3) : await client.request("session/new", openParams, OPEN_TIMEOUT_MS3);
+  } catch (error) {
+    throw hermesRequestError(error, "Hermes could not open the session", {
+      phase: "open",
+      ...options.resumeSessionId ?? options.forkSessionId ? { sessionId: options.resumeSessionId ?? options.forkSessionId } : {}
+    });
+  }
+  const openedRecord = isRecord(opened) ? opened : {};
+  if (!options.resumeSessionId) {
+    if (typeof openedRecord.sessionId !== "string" || !openedRecord.sessionId) {
+      throw new HermesTurnError("Hermes did not return a session id");
+    }
+    sessionId = openedRecord.sessionId;
+  }
+  if (owns) context.owned.push(sessionId);
+  if (!options.resumeSessionId && !options.forkSessionId) totals = NO_USAGE;
+  applyConfig(openedRecord.configOptions);
+  defaults.model = currentModel();
+  try {
+    await applySettings({
+      model: options.model === "default" ? void 0 : options.model,
+      effort: options.effort,
+      serviceTier: options.serviceTier,
+      mode: options.mode ?? (yolo ? "dont_ask" : void 0)
+    });
+  } catch (error) {
+    throw hermesRequestError(error, "Hermes could not apply the session's settings", { phase: "open", sessionId });
+  } finally {
+    opening = false;
+  }
+  if (isolated) {
+    let tools = "";
+    const listing = newRun("turn", { onAssistantText: (text3) => {
+      tools = text3;
+    } });
+    listing.slash = true;
+    run = listing;
+    sendPrompt(listing, [{ type: "text", text: "/tools" }]);
+    const deadline = setTimeout(() => interrupt(listing, new HermesTurnError(
+      `Hermes did not list the isolated run's tools within ${TOOLS_CHECK_MS}ms`,
+      { code: "timeout", sessionId }
+    )), TOOLS_CHECK_MS);
+    try {
+      await listing.done.promise;
+    } catch (error) {
+      throw hermesRequestError(error, "Hermes could not list the isolated run's tools", { phase: "open", sessionId });
+    } finally {
+      clearTimeout(deadline);
+    }
+    if (tools.trim() !== NO_TOOLS) {
+      throw new HermesTurnError(
+        `Hermes profile "${options.profile}" offers tools, so an isolated run is not possible on it: ${tools.trim().split("\n")[0] ?? ""}`,
+        { kind: "unsupported", code: "isolated_unsupported", sessionId }
+      );
+    }
+  }
+  baseline = snapshot();
+  function restoreBaseline(target) {
+    const changed = turnChanged;
+    if (clientDead || !ready || !changed) return;
+    const settled = target.prompting && target.answered ? Promise.race([target.answered.promise, new Promise((done) => setTimeout(done, interruptGraceMs).unref?.())]) : void 0;
+    turnChanged = void 0;
+    const { wanted, before } = changed;
+    const moved = (key) => wanted[key] !== void 0 && wanted[key] !== before[key];
+    const back = {
+      ...moved("model") && before.model !== void 0 ? { model: before.model } : {},
+      ...moved("mode") && before.mode !== void 0 ? { mode: before.mode } : {},
+      ...moved("effort") ? { effort: sessionEffort() } : {},
+      // A model switch can drop the tier with it: it goes back with the model.
+      ...(moved("serviceTier") || moved("model")) && before.serviceTier !== void 0 ? { serviceTier: before.serviceTier } : {}
+    };
+    restoring += 1;
+    pendingSettings = pendingSettings.then(() => settled).then(async () => {
+      if (clientDead) return;
+      sessionSettings = true;
+      try {
+        await applySettings(back);
+      } finally {
+        sessionSettings = false;
+      }
+    }).finally(() => {
+      restoring -= 1;
+    }).catch((error) => {
+      note(`Hermes would not restore the session's settings: ${errorMessage(error)}`);
+      void close();
+    });
+  }
+  function newRun(kind, callbacks) {
+    const target = {
+      kind,
+      callbacks,
+      done: createDeferred(),
+      prompting: false,
+      slash: false,
+      buffer: "",
+      lastMessage: "",
+      said: "",
+      toolUses: /* @__PURE__ */ new Set(),
+      toolResults: /* @__PURE__ */ new Set(),
+      openTools: /* @__PURE__ */ new Set(),
+      pendingAsks: 0,
+      cancelRequested: false,
+      ended: new AbortController()
+    };
+    target.done.promise.catch(() => {
+    });
+    return target;
+  }
+  const waitFor = (done, signal, until) => new Promise((resolveWait) => {
+    let timer;
+    const settle2 = (outcome) => {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      resolveWait(outcome);
+    };
+    const abort = () => settle2("aborted");
+    if (signal?.aborted) {
+      settle2("aborted");
+      return;
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+    if (until !== void 0) timer = setTimeout(() => settle2("timeout"), Math.max(0, until - Date.now()));
+    void done.then(() => settle2("done"), () => settle2("done"));
+  });
+  const start = async (kind, turnOptions) => {
+    if (closed) throw new Error("Hermes session is closed");
+    if (turnOptions.signal?.aborted) throw runAborted("hermes");
+    const until = turnOptions.timeoutMs === void 0 ? void 0 : Date.now() + turnOptions.timeoutMs;
+    while (run?.kind === "continuation") {
+      const waited = await waitFor(run.done.promise, turnOptions.signal, until);
+      if (waited === "aborted") throw runAborted("hermes");
+      if (waited === "timeout") throw runTimedOut("hermes", turnOptions.timeoutMs);
+    }
+    if (turnOptions.signal?.aborted) throw runAborted("hermes");
+    if (until !== void 0 && Date.now() >= until) throw runTimedOut("hermes", turnOptions.timeoutMs);
+    if (closed) throw new Error("Hermes session is closed");
+    if (run) throw new Error("Hermes session already has an active turn");
+    if (hermesSessions.busy(registryKey, handle)) throw hermesSessionBusyError(sessionId);
+    const wanted = {
+      ...turnOptions.model !== void 0 ? { model: turnOptions.model === "default" ? defaults.model : turnOptions.model } : {},
+      ...turnOptions.mode !== void 0 ? { mode: turnOptions.mode } : {},
+      ...turnOptions.effort !== void 0 ? { effort: turnOptions.effort } : {},
+      ...turnOptions.serviceTier !== void 0 ? { serviceTier: turnOptions.serviceTier } : {}
+    };
+    if (wanted.effort !== void 0 && sessionEffort() === void 0) {
+      throw invalid("A turn's effort can't be put back on a resumed or forked session that doesn't name its own: set the session's `effort`", "override_unrestorable");
+    }
+    if (wanted.serviceTier !== void 0 && baseline.serviceTier === void 0) {
+      throw invalid("A turn's service tier can't be put back on a session with no tier: set the session's `serviceTier`", "override_unrestorable");
+    }
+    const target = newRun(kind, turnOptions);
+    target.slash = turnOptions.prompt.trimStart().startsWith("/");
+    if (lastContext) target.contextBefore = lastContext.used;
+    run = target;
+    const abort = () => interrupt(target, runAborted("hermes"));
+    turnOptions.signal?.addEventListener("abort", abort, { once: true });
+    safeCallback(() => turnOptions.onSessionId?.(sessionId));
+    const timer = until === void 0 ? void 0 : setTimeout(() => interrupt(target, runTimedOut("hermes", turnOptions.timeoutMs)), Math.max(0, until - Date.now()));
+    const prepare = async () => {
+      await pendingSettings;
+      if (target.done.settled) return;
+      if (Object.keys(wanted).length > 0) {
+        turnChanged = { wanted, before: snapshot() };
+        const applying = applySettings(wanted);
+        pendingSettings = applying.catch(() => {
+        });
+        await applying;
+      }
+      if (target.done.settled) return;
+      const blocks = [{ type: "text", text: turnOptions.prompt }];
+      if (turnOptions.imagePaths?.length) {
+        const prompt = agent.capabilities.promptCapabilities;
+        if (!isRecord(prompt) || prompt.image !== true) {
+          throw new HermesTurnError("This Hermes takes no images", { kind: "unsupported", code: "images_unsupported" });
+        }
+        if (turnOptions.imagePaths.length > 10) throw invalid("Hermes takes at most 10 images per prompt", "too_many_images");
+        for (const path of turnOptions.imagePaths) {
+          if (path.toLowerCase().endsWith(".bmp")) throw invalid(`Hermes takes png, jpeg and webp images, not ${path}`, "unsupported_image");
+          blocks.push(await imageBlock(path, (message, code) => invalid(message, code)));
+        }
+      }
+      if (target.done.settled || target.interruption) return;
+      if (kind === "compact") safeCallback(() => turnOptions.onCompactionStart?.({ trigger: "manual" }));
+      if (target.done.settled || target.interruption) return;
+      sendPrompt(target, blocks);
+    };
+    try {
+      prepare().catch((error) => finish(target, { error: hermesRequestError(error, "Hermes turn failed", { phase: "open", sessionId }) }));
+      return await target.done.promise;
+    } finally {
+      turnOptions.signal?.removeEventListener("abort", abort);
+      if (timer) clearTimeout(timer);
+    }
+  };
+  function close() {
+    if (closePromise) return closePromise;
+    closed = true;
+    const closing = createDeferred();
+    closePromise = closing.promise;
+    sessionEnded.abort();
+    const active = run;
+    if (active) finish(active, { error: new HermesTurnError("Hermes session closed", { code: "session_closed", sessionId }) });
+    void (async () => {
+      if (active?.prompting && active.answered && !clientDead) {
+        client.notify("session/cancel", { sessionId });
+        await Promise.race([active.answered.promise, new Promise((done) => setTimeout(done, interruptGraceMs).unref?.())]);
+      }
+      await Promise.race([pendingSettings, new Promise((done) => setTimeout(done, SETTINGS_RESTORE_MS2).unref?.())]);
+      client.close();
+      await whenExited;
+      await context.cleanup();
+      await context.removeTempCwd();
+    })().finally(() => unregister()).catch((error) => note(`Hermes session close failed: ${errorMessage(error)}`)).finally(() => closing.resolve());
+    return closePromise;
+  }
+  const registryKey = hermesSessionKey(options.profile, sessionId);
+  const handle = { busy: () => closed || run !== void 0 && run.kind !== "continuation" || restoring > 0 };
+  unregister = hermesSessions.register(registryKey, handle);
+  ready = true;
+  return {
+    get sessionId() {
+      return sessionId;
+    },
+    cwd,
+    get closed() {
+      return closed;
+    },
+    runTurn(turnOptions) {
+      return start("turn", turnOptions);
+    },
+    async compact(compactOptions = {}) {
+      const focus = compactOptions.instructions?.trim() ?? "";
+      if (/^here\b/i.test(focus) || /(^|\s)--\S/.test(focus)) {
+        throw invalid("Compaction focus text can't start with `here` or hold a `--` word, which Hermes reads as options", "invalid_request");
+      }
+      const { instructions: _instructions, ...rest } = compactOptions;
+      return start("compact", { ...rest, prompt: focus ? `/compress ${focus}` : "/compress" });
+    },
+    async steer({ prompt }) {
+      const target = run;
+      if (closed || !target || target.kind !== "turn" || !target.prompting || target.done.settled || target.interruption) {
+        throw new SteerRejectedError("Hermes session has no prompt running to steer");
+      }
+      target.steer = target.steer === void 0 ? prompt : `${target.steer}
+
+${prompt}`;
+      if (!target.cancelRequested) cancelPrompt(target);
+    },
+    onClose(handler) {
+      return client.onClose(handler);
+    },
+    close
+  };
+}
+
+// src/run-hermes.ts
+async function runHermes(opts) {
+  if (opts.signal?.aborted) throw runAborted("hermes");
+  const {
+    prompt,
+    cwd,
+    executablePath,
+    env,
+    signal,
+    timeoutMs,
+    spawnFn,
+    imagePaths,
+    onSessionId,
+    onAssistantText,
+    onAssistantTextDelta,
+    onToolUse,
+    onToolResult,
+    onBackgroundAgentUpdate,
+    onStderr,
+    onUsage,
+    onCompaction,
+    onCompactionStart,
+    onCompactionFailed,
+    onMcpStatus,
+    onMcpElicitation,
+    ...sessionOptions
+  } = opts;
+  const until = timeoutMs === void 0 ? void 0 : Date.now() + timeoutMs;
+  const opening = new AbortController();
+  const stopOpening = () => opening.abort();
+  signal?.addEventListener("abort", stopOpening, { once: true });
+  const deadline = timeoutMs === void 0 ? void 0 : setTimeout(stopOpening, timeoutMs);
+  let session;
+  try {
+    session = await createHermesSession({
+      cwd,
+      ...sessionOptions,
+      ...withoutUndefined({ executablePath, env, spawnFn, onMcpElicitation }),
+      signal: opening.signal
+    });
+  } catch (error) {
+    if (signal?.aborted) throw runAborted("hermes");
+    if (opening.signal.aborted) throw runTimedOut("hermes", timeoutMs);
+    throw error;
+  } finally {
+    if (deadline) clearTimeout(deadline);
+    signal?.removeEventListener("abort", stopOpening);
+  }
+  try {
+    const left = until === void 0 ? void 0 : until - Date.now();
+    if (left !== void 0 && left <= 0) throw runTimedOut("hermes", timeoutMs);
+    return await session.runTurn({
+      prompt,
+      ...withoutUndefined({
+        imagePaths,
+        signal,
+        timeoutMs: left,
+        onSessionId,
+        onAssistantText,
+        onAssistantTextDelta,
+        onToolUse,
+        onToolResult,
+        onBackgroundAgentUpdate,
+        onStderr,
+        onUsage,
+        onCompaction,
+        onCompactionStart,
+        onCompactionFailed,
+        onMcpStatus,
+        onMcpElicitation
+      })
+    });
+  } finally {
+    await session.close();
+  }
+}
+
+// src/hermes-models.ts
+import { mkdtemp as mkdtemp4, rm as rm4 } from "node:fs/promises";
+import { tmpdir as tmpdir4 } from "node:os";
+import { join as join5 } from "node:path";
+var DISCOVERY_TIMEOUT_MS = 9e4;
+var INHERITED_EFFORT2 = "default";
+function hermesModelsFrom(configOptions) {
+  const options = parseConfigOptions(configOptions) ?? [];
+  const model = findOption(options, "model");
+  if (!model) throw new HermesTurnError("Hermes offered no model option");
+  const effort = findOption(options, "thought_level");
+  const efforts = (effort?.values ?? []).map((choice) => choice.value).filter((value) => value !== INHERITED_EFFORT2);
+  const currentEffort = effort?.currentValue && effort.currentValue !== INHERITED_EFFORT2 ? effort.currentValue : void 0;
+  const tiers = findOption(options, "service_tier")?.values.map((choice) => choice.value) ?? [];
+  return model.values.map((choice) => {
+    const isCurrent = choice.value === model.currentValue;
+    return {
+      id: choice.value,
+      label: choice.name ?? choice.value,
+      efforts,
+      ...isCurrent && currentEffort ? { defaultEffort: currentEffort } : {},
+      ...isCurrent && tiers.length ? { serviceTiers: tiers } : {},
+      isCurrent
+    };
+  });
+}
+async function listHermesModels(executable, cwd, options = {}) {
+  const executablePath = hermesExecutable(cwd, executable) ?? executable;
+  const env = childEnv("hermes", options.env ?? process.env);
+  const folder = await mkdtemp4(join5(tmpdir4(), "agent-cli-runner-hermes-models-"));
+  let sessionId;
+  try {
+    const { client, whenExited } = await startHermesAcp({
+      executablePath,
+      cwd: folder,
+      env,
+      ...options.profile !== void 0 ? { profile: options.profile } : {},
+      ...options.spawnFn ? { spawnFn: options.spawnFn } : {}
+    });
+    try {
+      const opened = await client.request("session/new", { cwd: folder, mcpServers: [] }, DISCOVERY_TIMEOUT_MS);
+      const record2 = isRecord(opened) ? opened : {};
+      if (typeof record2.sessionId === "string" && record2.sessionId) sessionId = record2.sessionId;
+      return hermesModelsFrom(record2.configOptions);
+    } finally {
+      client.close();
+      await whenExited;
+    }
+  } finally {
+    if (sessionId) {
+      await deleteReserved(sessionId, {
+        env,
+        executablePath,
+        ...options.profile !== void 0 ? { profile: options.profile } : {},
+        ...options.exec ? { exec: options.exec } : {}
+      }).catch((error) => {
+        safeCallback(() => options.onDiagnostic?.(`Could not delete Hermes's model-listing session ${sessionId}: ${errorMessage(error)}`));
+      });
+    }
+    await rm4(folder, { recursive: true, force: true }).catch(() => {
+    });
+  }
 }
 
 // src/run-codex.ts
@@ -6634,7 +8109,7 @@ async function runIsolatedCodex(opts) {
     cwd: opts.cwd,
     env: childEnv("codex", opts.env ?? process.env)
   });
-  return new Promise((resolve4, reject) => {
+  return new Promise((resolve7, reject) => {
     let settled = false;
     let sessionId;
     let finalText = "";
@@ -6729,7 +8204,7 @@ async function runIsolatedCodex(opts) {
         reject(fatalError);
         return;
       }
-      resolve4({
+      resolve7({
         text: finalText.trim(),
         exitCode: code ?? -1,
         ...sessionId ? { sessionId } : {},
@@ -6868,24 +8343,38 @@ var PROVIDER_CAPABILITIES = Object.freeze({
     readOnlyTurns: true,
     images: true,
     failedTurn: "rejects"
+  }),
+  hermes: frozen({
+    serviceTiers: true,
+    compactionFocus: true,
+    sideFork: true,
+    lastingFork: true,
+    deleteSession: true,
+    mcpStatus: false,
+    mcpElicitation: true,
+    toolHooks: false,
+    permissionCallback: true,
+    readOnlyTurns: false,
+    images: true,
+    failedTurn: "rejects"
   })
 });
 
 // src/agy-models.ts
-import { mkdtemp as mkdtemp3, rm as rm3 } from "node:fs/promises";
-import { tmpdir as tmpdir3 } from "node:os";
-import { join as join4 } from "node:path";
-var DISCOVERY_TIMEOUT_MS = 3e4;
+import { mkdtemp as mkdtemp5, rm as rm5 } from "node:fs/promises";
+import { tmpdir as tmpdir5 } from "node:os";
+import { join as join6 } from "node:path";
+var DISCOVERY_TIMEOUT_MS2 = 3e4;
 async function listAgyModels(executablePath, _cwd, folders = {}) {
-  const cwd = await mkdtemp3(join4(tmpdir3(), "agent-cli-runner-agy-"));
+  const cwd = await mkdtemp5(join6(tmpdir5(), "agent-cli-runner-agy-"));
   const env = process.env;
   try {
     const { client, whenExited } = await startAgyAcp({ executablePath, cwd, env, ...folders });
     let sessionId;
-    const deadline = setTimeout(() => client.close(), DISCOVERY_TIMEOUT_MS);
+    const deadline = setTimeout(() => client.close(), DISCOVERY_TIMEOUT_MS2);
     deadline.unref?.();
     try {
-      const opened = await client.request("session/new", { cwd, mcpServers: [] }, DISCOVERY_TIMEOUT_MS);
+      const opened = await client.request("session/new", { cwd, mcpServers: [] }, DISCOVERY_TIMEOUT_MS2);
       const record2 = isRecord(opened) ? opened : {};
       if (typeof record2.sessionId !== "string") throw new AgyTurnError("agy did not return a session id");
       sessionId = record2.sessionId;
@@ -6901,17 +8390,17 @@ async function listAgyModels(executablePath, _cwd, folders = {}) {
       if (sessionId) await removeAgySessionFiles(agyDataRoot({ env, ...folders }), sessionId);
     }
   } finally {
-    await rm3(cwd, { recursive: true, force: true }).catch(() => {
+    await rm5(cwd, { recursive: true, force: true }).catch(() => {
     });
   }
 }
 
 // src/opencode-models.ts
-import { resolve as resolve3 } from "node:path";
-var DISCOVERY_TIMEOUT_MS2 = 3e4;
+import { resolve as resolve6 } from "node:path";
+var DISCOVERY_TIMEOUT_MS3 = 3e4;
 var CLOSE_TIMEOUT_MS4 = 5e3;
 async function listOpencodeModels(executablePath, folder, options = {}) {
-  const cwd = resolve3(folder);
+  const cwd = resolve6(folder);
   const env = opencodeChildEnv(options.env ?? process.env, opencodeLaunch({ role: "session" }));
   const launch = { executablePath, cwd, env, ...options.spawnFn ? { spawnFn: options.spawnFn } : {} };
   const start = (signal) => startOpencodeAcp({ ...launch, signal });
@@ -6924,11 +8413,11 @@ async function listOpencodeModels(executablePath, folder, options = {}) {
   const deadline = setTimeout(() => {
     timedOut = true;
     client.close();
-  }, DISCOVERY_TIMEOUT_MS2);
+  }, DISCOVERY_TIMEOUT_MS3);
   deadline.unref?.();
   let sessionId;
   try {
-    const opened = await client.request("session/new", { cwd, mcpServers: [] }, DISCOVERY_TIMEOUT_MS2);
+    const opened = await client.request("session/new", { cwd, mcpServers: [] }, DISCOVERY_TIMEOUT_MS3);
     const record2 = isRecord(opened) ? opened : {};
     if (typeof record2.sessionId !== "string") throw new OpencodeTurnError("OpenCode did not return a session id");
     sessionId = record2.sessionId;
@@ -7049,6 +8538,7 @@ function createModelCatalogService(config = {}, deps = {}) {
   const discoverClaude = deps.getClaudeCapabilities ?? readClaudeCliCapabilities;
   const discoverAgy = deps.listAgyModels ?? listAgyModels;
   const discoverOpencode = deps.listOpencodeModels ?? listOpencodeModels;
+  const discoverHermes = deps.listHermesModels ?? listHermesModels;
   const now = deps.now ?? (() => /* @__PURE__ */ new Date());
   const hostDefaultEffort = config.defaultEffort?.trim() || void 0;
   const claudeCatalog = async (cwd) => {
@@ -7126,6 +8616,7 @@ function createModelCatalogService(config = {}, deps = {}) {
   const acpCatalog = async (input3) => {
     const { configuredModel } = input3;
     const efforts = (ids) => ids.map((effort) => ({ id: effort, label: optionLabel(effort) }));
+    const tiers = (model) => (model?.serviceTiers ?? []).map((tier) => ({ id: tier, name: optionLabel(tier), description: "" }));
     const defaultEffortFor = (model) => hostDefaultEffort && model.efforts.includes(hostDefaultEffort) ? hostDefaultEffort : model.defaultEffort && model.efforts.includes(model.defaultEffort) ? model.defaultEffort : null;
     const configured = () => ({
       provider: input3.provider,
@@ -7158,7 +8649,7 @@ function createModelCatalogService(config = {}, deps = {}) {
       id: model.id,
       label: model.label,
       efforts: efforts(model.efforts),
-      serviceTiers: [],
+      serviceTiers: tiers(model),
       defaultEffort: defaultEffortFor(model),
       isDefault: false
     }));
@@ -7166,14 +8657,14 @@ function createModelCatalogService(config = {}, deps = {}) {
       provider: input3.provider,
       source: input3.source.acp,
       fetchedAt: now().toISOString(),
-      supportsCustomModel: false,
+      supportsCustomModel: input3.customModels === true,
       models: [
         {
           id: "default",
           label: current ? `Default (${current.label})` : "Default",
           description: `Keep the model ${input3.agent} selects for this account`,
           efforts: efforts(current?.efforts ?? []),
-          serviceTiers: [],
+          serviceTiers: tiers(current),
           defaultEffort: current ? defaultEffortFor(current) : null,
           isDefault: true
         },
@@ -7202,6 +8693,20 @@ function createModelCatalogService(config = {}, deps = {}) {
     discover: () => discoverOpencode(config.opencodePath ?? "opencode", cwd),
     requireModels: true
   });
+  const hermesCatalog = (cwd) => acpCatalog({
+    provider: "hermes",
+    agent: "Hermes",
+    source: { acp: "hermes-acp", config: "hermes-config" },
+    configuredModel: config.hermesModel?.trim() || void 0,
+    discover: () => discoverHermes(
+      config.hermesPath ?? "hermes",
+      cwd,
+      config.hermesProfile !== void 0 ? { profile: config.hermesProfile } : {}
+    ),
+    requireModels: true,
+    // Hermes switches to any `provider:model` it can resolve.
+    customModels: true
+  });
   return {
     getCatalog(provider, cwd) {
       switch (provider) {
@@ -7213,6 +8718,8 @@ function createModelCatalogService(config = {}, deps = {}) {
           return agyCatalog(cwd);
         case "opencode":
           return opencodeCatalog(cwd);
+        case "hermes":
+          return hermesCatalog(cwd);
       }
     },
     validateSelection(catalog, input3) {
@@ -7243,7 +8750,7 @@ function createModelCatalogService(config = {}, deps = {}) {
 // src/agy-release.ts
 import { realpath as realpath2 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { basename, dirname, join as join5 } from "node:path";
+import { basename, dirname, join as join7 } from "node:path";
 
 // src/homebrew.ts
 import { realpath } from "node:fs/promises";
@@ -7319,7 +8826,7 @@ async function resolveAgyInstall(executable, env) {
   const cask = homebrewCaskAt(real);
   if (cask) return cask.cask === "antigravity-cli" ? { kind: "homebrew", ...cask } : { kind: "unknown" };
   const home = env.HOME ?? homedir2();
-  const binDir = await realpath2(join5(home, ".local", "bin")).catch(() => void 0);
+  const binDir = await realpath2(join7(home, ".local", "bin")).catch(() => void 0);
   if (binDir && basename(real) === "agy" && dirname(real) === binDir) return { kind: "native" };
   return { kind: "unknown" };
 }
@@ -7401,7 +8908,7 @@ async function resolveClaudeInstall(executable, env, doctorOutput) {
 // src/opencode-install.ts
 import { realpath as realpath3, stat as stat3 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname2, join as join6 } from "node:path";
+import { dirname as dirname2, join as join8 } from "node:path";
 var OPENCODE_NPM_PACKAGE = "@opencode/cli";
 var OPENCODE_NPM_URL = `https://registry.npmjs.org/${OPENCODE_NPM_PACKAGE}`;
 function opencodeInstallAt(real, home) {
@@ -7420,11 +8927,11 @@ function opencodeInstallAt(real, home) {
 var isDirectory = (path) => stat3(path).then((info) => info.isDirectory(), () => false);
 async function windowsPackagePath(shim) {
   const dir = dirname2(shim);
-  const beside = join6(dir, "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
-  if (await isDirectory(beside)) return join6(beside, "bin", "opencode");
+  const beside = join8(dir, "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
+  if (await isDirectory(beside)) return join8(beside, "bin", "opencode");
   if (dir.replaceAll("\\", "/").endsWith("/.bun/bin")) {
-    const global = join6(dir, "..", "install", "global", "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
-    if (await isDirectory(global)) return join6(global, "bin", "opencode");
+    const global = join8(dir, "..", "install", "global", "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
+    if (await isDirectory(global)) return join8(global, "bin", "opencode");
   }
   return void 0;
 }
@@ -7440,8 +8947,8 @@ async function resolveOpencodeInstall(executable, env, { platform = process.plat
   }
   const real = await resolveRealPath(executable, env);
   if (!real) return { kind: "unknown" };
-  const curlDir = await realpath3(join6(rawHome, ".opencode", "bin")).catch(() => void 0);
-  if (curlDir && real === join6(curlDir, "opencode")) return { kind: "curl" };
+  const curlDir = await realpath3(join8(rawHome, ".opencode", "bin")).catch(() => void 0);
+  if (curlDir && real === join8(curlDir, "opencode")) return { kind: "curl" };
   return opencodeInstallAt(real, home);
 }
 function stableVersion(value) {
@@ -7471,6 +8978,39 @@ function latestOpencode2(text3) {
   return best?.version ?? null;
 }
 
+// src/hermes-install.ts
+var MANAGED = /* @__PURE__ */ new Set(["docker", "nix", "nixos", "home-manager", "apt", "termux"]);
+function parseHermesInstall(output) {
+  const method = /^Install method:\s*(\S+)/m.exec(output)?.[1]?.toLowerCase();
+  const directory = /^Install directory:\s*(.+)$/m.exec(output)?.[1]?.trim();
+  const where = directory ? { directory } : {};
+  if (method === "git") return { kind: "git", ...where };
+  if (method && MANAGED.has(method)) return { kind: "managed", method, ...where };
+  return { kind: "unknown" };
+}
+function parseHermesVersion(output) {
+  return /(\d+\.\d+\.\d+)/.exec(output)?.[1];
+}
+function parseHermesUpdateCheck(output) {
+  const channel = /Update channel:\s*(\S+)/.exec(output)?.[1];
+  const withChannel = channel ? { channel } : {};
+  const version2 = (pattern) => {
+    const found = pattern.exec(output)?.[1];
+    return found ? { latest: found } : {};
+  };
+  const available = /Selected release available:\s*(?:\S+\s+)?v(\d+\.\d+\.\d+)/;
+  if (available.test(output)) return { state: "update_available", ...version2(available), ...withChannel };
+  const upToDate = /Up to date with the latest release \((?:\S+\s+)?v(\d+\.\d+\.\d+)/;
+  if (upToDate.test(output)) return { state: "current", ...version2(upToDate), ...withChannel };
+  const ahead = /newer than the selected release:\s*(?:\S+\s+)?v(\d+\.\d+\.\d+)/;
+  if (/newer than the selected release/.test(output)) return { state: "ahead", ...version2(ahead), ...withChannel };
+  if (/No newer release|Holding at this build|Already up to date/.test(output)) {
+    return { state: "current", ...withChannel };
+  }
+  if (/Update available/.test(output)) return { state: "update_available", ...withChannel };
+  return { state: "unknown" };
+}
+
 // src/provider-updates.ts
 var CHECK_TIMEOUT_MS = 5e3;
 var CODEX_DOCTOR_TIMEOUT_MS = 3e4;
@@ -7478,6 +9018,13 @@ var APPLY_TIMEOUT_MS = 10 * 60 * 1e3;
 var CLAUDE_RELEASE_BASE_URL = "https://downloads.claude.ai/claude-code-releases";
 var CLAUDE_NPM_BASE_URL = "https://registry.npmjs.org/@anthropic-ai/claude-code";
 var AGY_MANIFEST_TIMEOUT_MS = 1e4;
+var HERMES_MANAGED_UPDATE = {
+  docker: "docker pull nousresearch/hermes-agent:latest",
+  apt: "pkg upgrade hermes-agent",
+  nix: "your Nix configuration",
+  nixos: "your NixOS configuration",
+  "home-manager": "your Home Manager configuration"
+};
 async function defaultResolveCodexInstall(executable, env) {
   const cask = await resolveHomebrewCask(executable, env);
   return cask?.cask === "codex" ? { kind: "homebrew", ...cask } : { kind: "other" };
@@ -7663,9 +9210,9 @@ function createProviderUpdateService(config = {}, deps = {}) {
   const agyInstall = deps.resolveAgyInstall ?? resolveAgyInstall;
   const opencodeInstall = deps.resolveOpencodeInstall ?? resolveOpencodeInstall;
   const brewQueue = createBrewQueue();
-  async function resolved(resolve4, fallback) {
+  async function resolved(resolve7, fallback) {
     try {
-      return await resolve4();
+      return await resolve7();
     } catch {
       return fallback;
     }
@@ -7815,6 +9362,54 @@ function createProviderUpdateService(config = {}, deps = {}) {
     if (!latest) return unknownStatus("opencode", checkedAt, "version_unavailable", installed.version);
     return statusFromVersions({ provider: "opencode", installed, latest, channel: null, checkedAt });
   }
+  async function hermesVersion(executable, env, checkedAt) {
+    let command;
+    try {
+      command = await runCommand(executable, ["acp", "--version"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+    } catch (error) {
+      if (isMissingExecutable(error)) return status("hermes", checkedAt, { state: "not_installed", reason: "cli_not_found" });
+      return unknownStatus("hermes", checkedAt, "check_failed");
+    }
+    if (command.exitCode !== 0) return unknownStatus("hermes", checkedAt, "check_failed");
+    const version2 = parseHermesVersion(combinedOutput(command.stdout, command.stderr));
+    return version2 && parseVersion2(version2) || unknownStatus("hermes", checkedAt, "version_unavailable");
+  }
+  async function hermesInstall(executable, env) {
+    try {
+      const command = await runCommand(executable, ["--version"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+      if (command.exitCode !== 0) return { kind: "unknown" };
+      return parseHermesInstall(combinedOutput(command.stdout, command.stderr));
+    } catch {
+      return { kind: "unknown" };
+    }
+  }
+  async function checkHermes(checkedAt) {
+    const executable = executableFor("hermes");
+    const env = childEnv("hermes", baseEnv);
+    const installed = await hermesVersion(executable, env, checkedAt);
+    if ("state" in installed) return installed;
+    const install = await hermesInstall(executable, env);
+    if (install.kind === "unknown") return unknownStatus("hermes", checkedAt, "check_failed", installed.version);
+    if (install.kind !== "git") return unknownStatus("hermes", checkedAt, "unsupported_installation", installed.version);
+    let command;
+    try {
+      command = await runCommand(executable, ["update", "--check"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+    } catch {
+      return unknownStatus("hermes", checkedAt, "check_failed", installed.version);
+    }
+    if (command.exitCode === 2) return unknownStatus("hermes", checkedAt, "unsupported_installation", installed.version);
+    if (command.exitCode !== 0) return unknownStatus("hermes", checkedAt, "check_failed", installed.version);
+    const decided = parseHermesUpdateCheck(combinedOutput(command.stdout, command.stderr));
+    if (decided.state === "unknown") return unknownStatus("hermes", checkedAt, "version_unavailable", installed.version);
+    const state = decided.state === "ahead" ? "current" : decided.state;
+    return status("hermes", checkedAt, {
+      state,
+      installedVersion: installed.version,
+      latestVersion: decided.latest ?? (state === "current" ? installed.version : null),
+      channel: decided.channel === "stable" ? "stable" : null,
+      reason: null
+    });
+  }
   const check = async (provider) => {
     const checkedAt = now().toISOString();
     switch (provider) {
@@ -7826,6 +9421,8 @@ function createProviderUpdateService(config = {}, deps = {}) {
         return checkAgy(checkedAt);
       case "opencode":
         return checkOpencode(checkedAt);
+      case "hermes":
+        return checkHermes(checkedAt);
     }
   };
   function executableFor(provider) {
@@ -7838,6 +9435,8 @@ function createProviderUpdateService(config = {}, deps = {}) {
         return config.agyPath ?? "agy";
       case "opencode":
         return config.opencodePath ?? "opencode";
+      case "hermes":
+        return config.hermesPath ?? "hermes";
     }
   }
   function refusal(provider, reason, error, output = "") {
@@ -8008,6 +9607,72 @@ function createProviderUpdateService(config = {}, deps = {}) {
     }
     return upgraded;
   }
+  async function applyHermes(executable, env) {
+    let probe;
+    try {
+      probe = await runCommand(executable, ["--version"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+    } catch (error) {
+      return failureFromError("hermes", executable, { args: "--version", timeoutMs: CHECK_TIMEOUT_MS }, error);
+    }
+    const install = probe.exitCode === 0 ? parseHermesInstall(combinedOutput(probe.stdout, probe.stderr)) : { kind: "unknown" };
+    if (install.kind === "unknown") {
+      return refusal("hermes", "install_method_unknown", "Could not tell how Hermes was installed, so its updater was not run.");
+    }
+    if (install.kind === "managed") {
+      const how = HERMES_MANAGED_UPDATE[install.method] ?? "its package manager";
+      return refusal("hermes", "unsupported_installation", `Hermes was installed with ${install.method}; update it with ${how}.`);
+    }
+    let decided;
+    try {
+      decided = await runCommand(executable, ["update", "--check"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+    } catch (error) {
+      return failureFromError("hermes", executable, { args: "update --check", timeoutMs: CHECK_TIMEOUT_MS }, error);
+    }
+    const checkOutput = combinedOutput(decided.stdout, decided.stderr);
+    if (decided.exitCode === 2) {
+      return refusal("hermes", "unsupported_installation", "Hermes says this install is updated by its package manager, not `hermes update`.", checkOutput);
+    }
+    const parsed = decided.exitCode === 0 ? parseHermesUpdateCheck(checkOutput) : { state: "unknown" };
+    if (parsed.state === "unknown") {
+      return {
+        provider: "hermes",
+        ok: false,
+        exitCode: decided.exitCode,
+        output: checkOutput,
+        error: "Could not read Hermes's update check, so its updater was not run.",
+        reason: null
+      };
+    }
+    if (parsed.state === "ahead") {
+      return refusal(
+        "hermes",
+        "unsupported_installation",
+        `This Hermes checkout is newer than the ${parsed.latest ? `v${parsed.latest} ` : ""}release its channel selects, and \`hermes update\` would move it back, so it was not run.`,
+        checkOutput
+      );
+    }
+    if (parsed.state === "current") {
+      return { provider: "hermes", ok: true, exitCode: null, output: checkOutput, error: null, reason: null };
+    }
+    const target = parsed.latest;
+    const upgraded = await runInstaller("hermes", executable, ["update", "--yes"], env);
+    if (!upgraded.ok) return upgraded;
+    if (!target) {
+      try {
+        const again = await runCommand(executable, ["update", "--check"], { env, timeoutMs: CHECK_TIMEOUT_MS });
+        if (again.exitCode === 0 && parseHermesUpdateCheck(combinedOutput(again.stdout, again.stderr)).state === "current") return upgraded;
+      } catch {
+      }
+      return { ...upgraded, ok: false, error: "Hermes's update check still reports an update after `hermes update`." };
+    }
+    const after = await hermesVersion(executable, env, now().toISOString());
+    const expected = parseVersion2(target);
+    if ("state" in after || !expected || compareVersions(after, expected) < 0) {
+      const seen = "state" in after ? "no version" : after.version;
+      return { ...upgraded, ok: false, error: `Hermes still reports ${seen} after updating to ${target}.` };
+    }
+    return upgraded;
+  }
   async function applyCodex(executable, env) {
     const install = await resolved(() => codexInstall(executable, env), { kind: "other" });
     return install.kind === "homebrew" ? upgradeCask("codex", install, env) : runInstaller("codex", executable, ["update"], env);
@@ -8024,6 +9689,8 @@ function createProviderUpdateService(config = {}, deps = {}) {
         return applyAgy(executable, env);
       case "opencode":
         return applyOpencode(executable, env);
+      case "hermes":
+        return applyHermes(executable, env);
     }
   };
   return {
@@ -8032,7 +9699,8 @@ function createProviderUpdateService(config = {}, deps = {}) {
       check("claude"),
       check("codex"),
       check("agy"),
-      check("opencode")
+      check("opencode"),
+      check("hermes")
     ]),
     apply
   };
@@ -8051,6 +9719,11 @@ export {
   CODEX_FORK_CONFIG,
   CODEX_STRIPPED_ENV_VARS,
   CodexTurnError,
+  HERMES_INTERRUPT_GRACE_MS,
+  HERMES_MIN_VERSION,
+  HERMES_REPLY_QUIET_MS,
+  HERMES_STRIPPED_ENV_VARS,
+  HermesTurnError,
   KNOWN_CONTEXT_WINDOWS,
   MissingCliError,
   OPENCODE_INTERRUPT_GRACE_MS,
@@ -8071,18 +9744,23 @@ export {
   createClaudeTurnTranslator,
   createCodexAppServerClient,
   createCodexAppServerSession,
+  createHermesSession,
   createModelCatalogService,
   createOpencodeSession,
   createProviderUpdateService,
   deleteClaudeSession,
+  deleteHermesSession,
   deleteOpencodeSession,
   forkClaudeSession,
   forkCodexThread,
+  forkHermesSession,
   forkOpencodeSession,
+  listHermesModels,
   parseClaudeCliHelp,
   runAgy,
   runClaude,
   runCodex,
+  runHermes,
   runOpencode
 };
 //# sourceMappingURL=index.js.map

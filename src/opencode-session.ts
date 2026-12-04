@@ -63,6 +63,7 @@ import {
   opencodeToolResult,
   opencodeToolUse,
 } from "./opencode-items.js";
+import { createSessionRegistry } from "./session-registry.js";
 import type { AgentCallbacks, BackgroundAgentInfo, RunResult, SpawnFn } from "./types.js";
 import type { TokenUsage } from "./usage.js";
 
@@ -160,35 +161,24 @@ export interface OpencodeSession {
   close(): Promise<void>;
 }
 
-interface OpenHandle {
-  busy(): boolean;
-}
-
-/** Every handle open on each session id in this process, so a lasting fork
- * can refuse a busy source however many times it was resumed. */
-const openSessions = new Map<string, Set<OpenHandle>>();
-/** Sessions a fork or delete holds: no turn starts on them meanwhile. */
-const reservedSessions = new Set<string>();
-
-/** Whether `sessionId` is open in this process with a turn under way. */
-export function opencodeSessionBusy(sessionId: string): boolean {
-  if (reservedSessions.has(sessionId)) return true;
-  return [...(openSessions.get(sessionId) ?? [])].some((handle) => handle.busy());
-}
-
 const sessionBusy = (sessionId: string) => new OpencodeTurnError(`OpenCode session ${sessionId} is busy`, {
   kind: "invalid_request",
   code: "session_busy",
 });
 
+/** Every handle open on each session id in this process, so a lasting fork
+ * can refuse a busy source however many times it was resumed. */
+const sessions = createSessionRegistry(sessionBusy);
+
+/** Whether `sessionId` is open in this process with a turn under way. */
+export function opencodeSessionBusy(sessionId: string): boolean {
+  return sessions.busy(sessionId);
+}
+
 /** Hold `sessionId` against new turns in this process until the returned
  * release runs. Rejects a session that already has a turn or a hold. */
 export function reserveOpencodeSession(sessionId: string): () => void {
-  if (opencodeSessionBusy(sessionId)) throw sessionBusy(sessionId);
-  reservedSessions.add(sessionId);
-  return () => {
-    reservedSessions.delete(sessionId);
-  };
+  return sessions.reserve(sessionId);
 }
 
 /** Starts an `opencode acp` for cleanup; `signal` gives up on it. */
@@ -1281,14 +1271,7 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     return closePromise;
   }
 
-  const handle: OpenHandle = { busy: () => run !== undefined };
-  const handles = openSessions.get(sessionId) ?? new Set<OpenHandle>();
-  handles.add(handle);
-  openSessions.set(sessionId, handles);
-  function unregister(): void {
-    handles.delete(handle);
-    if (handles.size === 0 && openSessions.get(sessionId) === handles) openSessions.delete(sessionId);
-  }
+  const unregister = sessions.register(sessionId, { busy: () => run !== undefined });
   ready = true;
 
   return {
