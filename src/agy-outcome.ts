@@ -5,6 +5,7 @@
  * the steps the prompt added and classifies the last one. Ported from T3
  * Code's AntigravityTurnOutcome: the step types and the regexes are T3's.
  */
+import { pathToFileURL } from "node:url";
 import { AgyTurnError } from "./errors.js";
 
 /** CORTEX_STEP_TYPE_ERROR_MESSAGE in agy's trajectory. */
@@ -278,7 +279,42 @@ export async function loadNodeSqliteStepReader(
   options: LoadStepReaderOptions = {},
 ): Promise<AgyStepReader | undefined> {
   const sqlite = await loadSqlite();
-  if (!sqlite) return undefined;
+  return sqlite && nodeSqliteStepReader(sqlite, options);
+}
+
+/** Open agy's step log to read. agy closes it between writes, and SQLite then
+ * deletes its -wal and -shm files. An older SQLite (the system 3.43 Bun uses
+ * on macOS) can't open such a WAL database read-only, since that needs the
+ * -shm it may not create. Opened read-write, it makes them as agy does, and
+ * takes SQLite's locks, so it sees a write agy starts meanwhile; the reader
+ * still only reads. `mode=rw` opens only a log that exists, never makes one. */
+function openStepLog(sqlite: SqliteModule, file: string): SqliteDatabase {
+  try {
+    return readyStepLog(new sqlite.DatabaseSync(file, { readOnly: true }));
+  } catch {
+    const uri = pathToFileURL(file);
+    uri.searchParams.set("mode", "rw");
+    return readyStepLog(new sqlite.DatabaseSync(uri.href, { readOnly: false }));
+  }
+}
+
+/** A log opened for reading, which throws here if it can't be read: some
+ * SQLite builds open lazily and fail only on the first statement. */
+function readyStepLog(database: SqliteDatabase): SqliteDatabase {
+  try {
+    // Fail immediately on an exclusive lock instead of blocking the event loop;
+    // callers retry asynchronously with abortable backoff.
+    database.exec("PRAGMA busy_timeout = 0");
+    database.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    return database;
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+/** The step reader on a `node:sqlite` module. */
+export function nodeSqliteStepReader(sqlite: SqliteModule, options: LoadStepReaderOptions = {}): AgyStepReader {
   const withSteps = <A>(
     op: "lastIndex" | "lastStepAfter",
     file: string,
@@ -286,15 +322,12 @@ export async function loadNodeSqliteStepReader(
   ): A | undefined => {
     let database: SqliteDatabase;
     try {
-      database = new sqlite.DatabaseSync(file, { readOnly: true });
+      database = openStepLog(sqlite, file);
     } catch (error) {
       options.onError?.(op, error);
       return undefined;
     }
     try {
-      // Fail immediately on an exclusive lock instead of blocking the event loop;
-      // callers retry asynchronously with abortable backoff.
-      database.exec("PRAGMA busy_timeout = 0");
       const hasSteps = database
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'")
         .get() !== undefined;

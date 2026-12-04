@@ -888,14 +888,6 @@ declare class SteerRejectedError extends Error {
     readonly name = "SteerRejectedError";
 }
 
-/**
- * agy reports an upstream API failure (a quota, a rate limit, a broken
- * conversation) as a chat message and a plain `end_turn`. Its session log
- * ends that turn with an error step, so after each prompt the session reads
- * the steps the prompt added and classifies the last one. Ported from T3
- * Code's AntigravityTurnOutcome: the step types and the regexes are T3's.
- */
-
 /** The newest step a prompt added. */
 interface AgyLastStep {
     /** Step index (`idx`) in agy's `steps` table, when available. */

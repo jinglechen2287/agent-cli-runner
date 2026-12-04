@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import {
   classifyAgyTurnOutcome,
   hasAgyWarningBanner,
   loadNodeSqliteStepReader,
+  nodeSqliteStepReader,
   type AgyLastStep,
 } from "../src/agy-outcome.js";
 import { AgyTurnError, ProviderTurnError } from "../src/errors.js";
@@ -271,5 +272,43 @@ describe("loadNodeSqliteStepReader", async () => {
     expect(reporting!.lastIndex(badFile)).toBeUndefined();
     expect(errors).toHaveLength(1);
     expect(errors[0]!.op).toBe("lastIndex");
+  });
+
+  // agy closes its log between writes, and SQLite then deletes the -wal and
+  // -shm files. The system SQLite Bun uses on macOS (3.43) can't open such a
+  // WAL database read-only, as Node's 3.54 can: it fails to create the -shm.
+  it.skipIf(!sqlite)("reads a closed WAL log on a SQLite that can't open it read-only", async () => {
+    const root = mkdtempSync(join(tmpdir(), "agy-steps-"));
+    roots.push(root);
+    const file = join(root, "s.db");
+    const database = new sqlite!.DatabaseSync(file);
+    database.exec("PRAGMA journal_mode = WAL");
+    database.exec("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)");
+    database.prepare("INSERT INTO steps VALUES (?, ?, ?)").run(7, 17, new TextEncoder().encode("RESOURCE_EXHAUSTED (code 429): quota"));
+    database.close();
+    expect(existsSync(`${file}-wal`)).toBe(false);
+
+    // Bun opens lazily: the first statement is what fails.
+    const unopenable = () => { throw new Error("unable to open database file"); };
+    const bunLike = {
+      DatabaseSync: class {
+        constructor(path: string, options: { readOnly: boolean }) {
+          if (options.readOnly && !existsSync(`${path}-shm`)) {
+            return { exec: unopenable, prepare: unopenable, close: () => {} };
+          }
+          return new sqlite!.DatabaseSync(path, options);
+        }
+      },
+    };
+    const errors: string[] = [];
+    const reader = nodeSqliteStepReader(bunLike as never, { onError: (op) => errors.push(op) });
+    expect(reader.lastIndex(file)).toBe(7);
+    expect(reader.lastStepAfter(file, 0)?.type).toBe(17);
+    expect(errors).toEqual([]);
+
+    // A log agy has yet to make stays unmade.
+    const missing = join(root, "missing.db");
+    expect(reader.lastIndex(missing)).toBeUndefined();
+    expect(existsSync(missing)).toBe(false);
   });
 });

@@ -65,6 +65,9 @@ export const AGY_INTERRUPT_GRACE_MS = 15_000;
 const OPEN_TIMEOUT_MS = 60_000;
 const CLOSE_TIMEOUT_MS = 2_000;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** How long /compact waits for agy to announce its commands, which agy does
+ * a moment after it opens or resumes a session (about 0.2 s in agy 1.5.23). */
+const COMMANDS_WAIT_MS = 5_000;
 const ISOLATED_MAX_OUTPUT_CHARS = 128_000;
 /** How long a held turn or continuation waits, after agy's usage update closes
  * a reply, before deciding it ended: agy sends a usage update mid-reply too.
@@ -486,6 +489,8 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   let availableModes: string[] = [];
   const sentValues = new Map<string, string>();
   const availableCommands = new Set<string>();
+  /** Settles when agy first announces its commands. */
+  const commandsAnnounced = createDeferred<void>();
   const toolCalls = new Map<string, AgyToolCall>();
   const agents = new Map<string, AgentEntry>();
   /** Subagents that ended in a finished run: their entries are dropped, the
@@ -756,18 +761,24 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       const before = target.usedBefore;
       const after = target.usage?.contextTokens;
       const dropped = before !== undefined && after !== undefined && after < before;
-      if (!compacted || (said !== "completed" && !dropped)) delete target.usage;
-      if (compacted) {
-        lastUsage = target.usage;
-        sizeUnknown = !target.usage;
-        if (said === undefined) {
-          target.compaction = "completed";
-          safeCallback(() => target.callbacks.onCompaction?.({
-            trigger: "manual",
-            ...(before !== undefined ? { preTokens: before } : {}),
-            ...(dropped ? { postTokens: after } : {}),
-          }));
-        }
+      if (!compacted) {
+        // The history, and its size, stay as they were: the run failed.
+        const warning = refused
+          ? classifyAgyTurnOutcome("end_turn", undefined, new Date(), target.promptLastMessage)?.error
+          : undefined;
+        finish(target, { error: runError(target, warning ?? new AgyTurnError("agy could not compact the conversation")) });
+        return;
+      }
+      if (said !== "completed" && !dropped) delete target.usage;
+      lastUsage = target.usage;
+      sizeUnknown = !target.usage;
+      if (said === undefined) {
+        target.compaction = "completed";
+        safeCallback(() => target.callbacks.onCompaction?.({
+          trigger: "manual",
+          ...(before !== undefined ? { preTokens: before } : {}),
+          ...(dropped ? { postTokens: after } : {}),
+        }));
       }
     }
     finish(target, { result: result(target) });
@@ -963,20 +974,19 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     if (outcome.source === "warning-text") {
       diagnose(`classified turn outcome from streamed warning banner (${outcome.error.kind})`);
     }
-    const { error } = outcome;
-    return {
-      ...outcome,
-      error: new AgyTurnError(error.message, {
-        kind: error.kind,
-        retryable: error.retryable,
-        broken: error.broken,
-        ...(error.code !== undefined ? { code: error.code } : {}),
-        ...(error.resetAt !== undefined ? { resetAt: error.resetAt } : {}),
-        ...(error.stopReason !== undefined ? { stopReason: error.stopReason } : {}),
-        ...(target.lastMessage ? { text: target.lastMessage } : {}),
-      }),
-    };
+    return { ...outcome, error: runError(target, outcome.error) };
   };
+
+  /** `error`, carrying what agy said in the run. */
+  const runError = (target: Run, error: AgyTurnError): AgyTurnError => new AgyTurnError(error.message, {
+    kind: error.kind,
+    retryable: error.retryable,
+    broken: error.broken,
+    ...(error.code !== undefined ? { code: error.code } : {}),
+    ...(error.resetAt !== undefined ? { resetAt: error.resetAt } : {}),
+    ...(error.stopReason !== undefined ? { stopReason: error.stopReason } : {}),
+    ...(target.lastMessage ? { text: target.lastMessage } : {}),
+  });
 
   /** Every prompt of the run has answered: decide how the run ends. */
   const promptsAnswered = async (target: Run): Promise<void> => {
@@ -1223,6 +1233,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
           for (const command of update.availableCommands) {
             if (isRecord(command) && typeof command.name === "string") availableCommands.add(command.name);
           }
+          commandsAnnounced.resolve();
         }
         return;
       case "session_info_update":
@@ -1280,6 +1291,13 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         // Held until the /compact run ends, which decides whether it counts,
         // unless agy has already said the compaction completed.
         if (target?.kind === "compact" && target.compaction !== "completed") {
+          // Before /compact goes out, a reading is the size before it: the
+          // session's, and none of the run's to report.
+          if (target.outstanding === 0 && !target.answered) {
+            lastUsage = usage;
+            sizeUnknown = false;
+            return;
+          }
           target.usage = usage;
           if (target.answered) flush(target);
           return;
@@ -1597,6 +1615,24 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     // The turn settles on its own result: an abort or timeout does not wait
     // for a settings request agy has yet to answer.
     const prepare = async (): Promise<void> => {
+      if (kind === "compact") {
+        // A /compact sent as the session opens or resumes can beat agy's
+        // word of what commands it has, and nothing else runs yet. A stop,
+        // timeout or close ends the wait with the run.
+        if (!commandsAnnounced.settled) {
+          await Promise.race([commandsAnnounced.promise, sleepAbortable(COMMANDS_WAIT_MS, target.ended.signal)]);
+        }
+        if (target.done.settled) return;
+        if (!availableCommands.has("compact")) {
+          finish(target, {
+            error: new AgyTurnError("This agy session offers no /compact command", {
+              kind: "unsupported",
+              code: "compaction_unsupported",
+            }),
+          });
+          return;
+        }
+      }
       await pendingSettings;
       if (target.done.settled) return;
       const model = turnOptions.model === "default" ? defaults.model : turnOptions.model ?? baseline.model;
@@ -1615,12 +1651,14 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         }
         for (const path of turnOptions.imagePaths) blocks.push(await imageBlock(path));
       }
-      if (kind === "compact" && lastUsage) target.usedBefore = lastUsage.contextTokens;
       await recordStepIndex(target);
-      // agy sends no compaction event: the attempt starts with the /compact
-      // prompt. Fired before the last check, so an abort from it sends nothing.
-      if (kind === "compact" && !target.done.settled) {
-        safeCallback(() => target.callbacks.onCompactionStart?.({ trigger: "manual" }));
+      // Ended while the step log was read: a newer reading may have come.
+      if (target.done.settled || target.interruption) return;
+      if (kind === "compact") {
+        if (lastUsage) target.usedBefore = lastUsage.contextTokens;
+        // agy sends no compaction event: the attempt starts with the /compact
+        // prompt. Fired before the last check, so an abort from it sends nothing.
+        if (!target.done.settled) safeCallback(() => target.callbacks.onCompactionStart?.({ trigger: "manual" }));
       }
       if (target.done.settled || target.interruption) return;
       sendPrompt(target, blocks);
@@ -1666,7 +1704,8 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       return start("turn", turnOptions);
     },
     compact(compactOptions) {
-      if (!availableCommands.has("compact")) {
+      // Refused before the run, which would end a reply agy is sending.
+      if (commandsAnnounced.settled && !availableCommands.has("compact")) {
         return Promise.reject(new AgyTurnError("This agy session offers no /compact command", {
           kind: "unsupported",
           code: "compaction_unsupported",

@@ -58,6 +58,9 @@ export interface FakeAgyOptions {
   onPrompt?: (message: RpcMessage, agy: FakeAgy) => void;
   onRequest?: (message: RpcMessage, agy: FakeAgy) => boolean | void;
   commands?: string[];
+  /** Leave the commands for the test to announce, as agy does a moment
+   * after it answers session/new or session/resume. */
+  holdCommands?: boolean;
 }
 
 /** A scripted `agy acp`: answers the handshake, opens sessions and tracks
@@ -119,10 +122,12 @@ export function fakeAgy(options: FakeAgyOptions = {}): FakeAgy {
           },
           configOptions: config,
         });
-        agy.update({
-          sessionUpdate: "available_commands_update",
-          availableCommands: (options.commands ?? ["compact", "plan"]).map((name) => ({ name })),
-        });
+        if (!options.holdCommands) {
+          agy.update({
+            sessionUpdate: "available_commands_update",
+            availableCommands: (options.commands ?? ["compact", "plan"]).map((name) => ({ name })),
+          });
+        }
         return;
       case "session/set_config_option": {
         const current = Object.fromEntries(config.map((option) => [option.id, option.currentValue as string]));

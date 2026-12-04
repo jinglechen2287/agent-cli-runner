@@ -1990,7 +1990,7 @@ describe("compaction", () => {
     await session.close();
   });
 
-  it("reports no compaction, and keeps the old size, when agy says the compaction failed", async () => {
+  it("fails a /compact, keeping the old size, when agy says the compaction failed", async () => {
     const agy = setup({
       onPrompt(message, fake) {
         const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
@@ -2010,10 +2010,27 @@ describe("compaction", () => {
     const session = await open(agy);
     await session.runTurn({ prompt: "warm up" });
     const compactions: unknown[] = [];
-    const result = await session.compact({ onCompaction: (info) => compactions.push(info) });
+    await expect(session.compact({ onCompaction: (info) => compactions.push(info) })).rejects.toBeInstanceOf(AgyTurnError);
     expect(compactions).toEqual([]);
-    expect(result.usage).toBeUndefined();
     expect((await session.runTurn({ prompt: "next" })).usage?.contextTokens).toBe(1_500);
+    await session.close();
+  });
+
+  it("fails a /compact agy turned away with a quota warning as a usage limit", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        const text = (message.params?.prompt as Array<{ text: string }>)[0]!.text;
+        if (!text.startsWith("/compact")) {
+          answer("ok", 1_500)(message, fake);
+          return;
+        }
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 117h54m49s.\n" } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy);
+    await session.runTurn({ prompt: "warm up" });
+    await expect(session.compact({})).rejects.toMatchObject({ name: "AgyTurnError", kind: "usage_limit" });
     await session.close();
   });
 
@@ -2230,6 +2247,73 @@ describe("compaction", () => {
     await session.runTurn({ prompt: "next" });
     expect(agy.prompts().map((message) => (message.params?.prompt as Array<{ text: string }>)[0]!.text)).toEqual(["warm up", "next"]);
     await session.close();
+  });
+
+  // A /compact right after the session opens or resumes, as after a restart,
+  // can beat agy's announcement of its commands.
+  it("waits for agy to announce its commands before deciding it can't compact", async () => {
+    const agy = setup({ holdCommands: true, onPrompt: (message, fake) => fake.respond(message.id, { stopReason: "end_turn" }) });
+    const session = await open(agy);
+    await vi.waitFor(() => expect(methods(agy)).toContain("session/new"));
+    const compacted = session.compact({});
+    await tick();
+    agy.update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact" }] });
+    await expect(compacted).resolves.toMatchObject({ exitCode: 0 });
+    expect(agy.prompts().at(-1)?.params?.prompt).toEqual([{ type: "text", text: "/compact" }]);
+    await session.close();
+  });
+
+  it("counts a reading from before /compact goes out as the size before it", async () => {
+    const agy = setup({ holdCommands: true, onPrompt: (message, fake) => fake.respond(message.id, { stopReason: "end_turn" }) });
+    const session = await open(agy);
+    await vi.waitFor(() => expect(methods(agy)).toContain("session/new"));
+    const compactions: unknown[] = [];
+    const compacted = session.compact({ onCompaction: (info) => compactions.push(info) });
+    agy.update({ sessionUpdate: "usage_update", used: 1_200, size: 1_048_576 });
+    await tick();
+    agy.update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact" }] });
+    const result = await compacted;
+    expect(compactions).toEqual([{ trigger: "manual", preTokens: 1_200 }]);
+    expect(result.usage).toBeUndefined();
+    await session.close();
+  });
+
+  it("keeps a reading from before /compact goes out, though the /compact then times out", async () => {
+    const agy = setup({
+      holdCommands: true,
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy);
+    await vi.waitFor(() => expect(methods(agy)).toContain("session/new"));
+    const compacted = session.compact({ timeoutMs: 50 });
+    agy.update({ sessionUpdate: "usage_update", used: 1_200, size: 1_048_576 });
+    await expect(compacted).rejects.toBeInstanceOf(TimeoutError);
+    expect((await session.runTurn({ prompt: "next" })).usage?.contextTokens).toBe(1_200);
+    await session.close();
+  });
+
+  it("keeps a /compact's deadline, and a close, while it waits for agy's commands", async () => {
+    const agy = setup({ holdCommands: true, onPrompt: (message, fake) => fake.respond(message.id, { stopReason: "end_turn" }) });
+    const session = await open(agy);
+    await vi.waitFor(() => expect(methods(agy)).toContain("session/new"));
+    await expect(session.compact({ timeoutMs: 25 })).rejects.toBeInstanceOf(TimeoutError);
+    agy.update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact" }] });
+    await tick();
+    expect(agy.prompts()).toEqual([]);
+    await session.close();
+
+    const other = setup({ holdCommands: true });
+    const closing = await open(other);
+    await vi.waitFor(() => expect(methods(other)).toContain("session/new"));
+    const started = Date.now();
+    const compacted = closing.compact({}).then(() => "resolved", () => "rejected");
+    await tick();
+    await closing.close();
+    expect(await compacted).toBe("rejected");
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   it("is refused when agy offers no compact command", async () => {
