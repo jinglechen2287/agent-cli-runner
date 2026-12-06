@@ -1052,9 +1052,14 @@ interface CreateAgySessionOptions {
      * closes before ending. Default 3 s. */
     replyQuietMs?: number;
     /** End a turn this long after agy answered when only commands it left
-     * running hold it, so a stray long command can't keep the turn open. What
-     * agy says once they finish goes to `onContinuation`, or is dropped.
-     * Running subagents still hold the turn. Off unless given. */
+     * running hold it, so a stray long command can't keep the turn open. After
+     * agy sends `end_turn`, the runner stops waiting on held commands and
+     * schedules without cancelling them (what agy says later goes to
+     * `onContinuation` or is dropped). When agy instead holds `session/prompt`
+     * open behind backgrounded non-daemon `execute` commands, the runner sends
+     * `session/cancel` to stop those commands and settle the turn; open daemons,
+     * schedules, other tools, and running subagents prevent that cancellation.
+     * Off unless given. */
     commandHoldMs?: number;
     /** Fail a turn that sees no update for this long while nothing it waits on
      * is open. Off unless given. */

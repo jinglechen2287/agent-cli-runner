@@ -3405,6 +3405,7 @@ async function openSession(context) {
   const appendViaMeta = appendCapability(agent);
   let sessionId = options.resumeSessionId ?? "";
   let closed = false;
+  let retiring = false;
   let closePromise;
   let configOptions = [];
   let currentMode;
@@ -3415,6 +3416,7 @@ async function openSession(context) {
   const toolCalls = /* @__PURE__ */ new Map();
   const agents = /* @__PURE__ */ new Map();
   const endedAgents = /* @__PURE__ */ new Set();
+  const suppressedTools = /* @__PURE__ */ new Set();
   let lastUsage;
   let sizeUnknown = false;
   let run;
@@ -3425,6 +3427,7 @@ async function openSession(context) {
   let holdTimer;
   let promptAgentTimer;
   let commandHoldTimer;
+  let commandHoldGraceTimer;
   const currentModel = () => {
     const option = findOption(configOptions, "model");
     return sentValues.get(option?.id ?? "model") ?? option?.currentValue;
@@ -3515,6 +3518,24 @@ async function openSession(context) {
       emitAgent(entry);
     }
   };
+  const isNonDaemonExecute = (call) => call !== void 0 && call.kind === "execute" && !isAgyDaemon(call);
+  const isCancelRpcError = (error) => error instanceof AgyTurnError && (error.code === -32800 || /^(?:request\s+)?cancell?ed$/i.test(error.message.trim()));
+  const preAnswerCommandHoldReady = (target) => {
+    if (options.commandHoldMs === void 0) return false;
+    if (target.kind !== "turn" || target.outstanding !== 1 || target.answered || target.holding) return false;
+    if (target.cancelRequested || target.commandHoldRelease || target.checkingOutcome) return false;
+    if (target.replyOpen || !target.freshReply) return false;
+    for (const call of toolCalls.values()) {
+      if (isTerminalToolStatus(call.status)) continue;
+      if (isAgyDaemon(call) || toolOutlivesPrompt(call) && call.kind !== "execute") return false;
+    }
+    let hasCommand = false;
+    for (const id of target.openTools) {
+      if (!isNonDaemonExecute(toolCalls.get(id))) return false;
+      hasCommand = true;
+    }
+    return hasCommand;
+  };
   const heldTools = (target) => [...target.openTools].some((id) => {
     const call = toolCalls.get(id);
     return call !== void 0 && toolOutlivesPrompt(call);
@@ -3556,6 +3577,14 @@ async function openSession(context) {
     if (replyTimer) clearTimeout(replyTimer);
     replyTimer = void 0;
   };
+  const clearCommandHold = () => {
+    if (commandHoldTimer) clearTimeout(commandHoldTimer);
+    commandHoldTimer = void 0;
+  };
+  const clearCommandHoldGrace = () => {
+    if (commandHoldGraceTimer) clearTimeout(commandHoldGraceTimer);
+    commandHoldGraceTimer = void 0;
+  };
   const finish = (target, outcome) => {
     if (target.done.settled) return;
     if (run === target) {
@@ -3567,8 +3596,8 @@ async function openSession(context) {
     holdTimer = void 0;
     if (promptAgentTimer) clearTimeout(promptAgentTimer);
     promptAgentTimer = void 0;
-    if (commandHoldTimer) clearTimeout(commandHoldTimer);
-    commandHoldTimer = void 0;
+    clearCommandHold();
+    clearCommandHoldGrace();
     for (const id of target.agents) {
       if (agents.get(id)?.info.status === "running") continue;
       agents.delete(id);
@@ -3693,18 +3722,65 @@ async function openSession(context) {
   const armCommandHold = (target) => {
     const limit = options.commandHoldMs;
     if (limit === void 0) return;
-    if (commandHoldTimer) clearTimeout(commandHoldTimer);
+    clearCommandHold();
     commandHoldTimer = setTimeout(() => {
       commandHoldTimer = void 0;
-      if (run !== target || target.done.settled || !target.holding) return;
-      const replying = target.repliedSinceAnswer && replyTimer !== void 0;
-      if (!heldTools(target) || runningAgents(target).length > 0 || replying || pendingPermissions > 0) {
+      if (run !== target || target.done.settled) return;
+      if (target.holding) {
+        const replying = target.repliedSinceAnswer && replyTimer !== void 0;
+        if (!heldTools(target) || runningAgents(target).length > 0 || replying || pendingPermissions > 0) {
+          armCommandHold(target);
+          return;
+        }
+        void settleSuccess(target);
+        return;
+      }
+      void tryPreAnswerCommandHold(target);
+    }, limit);
+    commandHoldTimer.unref?.();
+  };
+  const tryPreAnswerCommandHold = async (target) => {
+    if (run !== target || target.done.settled || !preAnswerCommandHoldReady(target)) return;
+    const seq = target.activitySeq;
+    await refreshAgents();
+    if (run !== target || target.done.settled || target.activitySeq !== seq || !preAnswerCommandHoldReady(target)) return;
+    if (runningAgents().length > 0 || pendingPermissions > 0) {
+      armCommandHold(target);
+      return;
+    }
+    if (stepReader !== void 0) {
+      if (target.stepIndex === void 0) {
         armCommandHold(target);
         return;
       }
-      void settleSuccess(target);
-    }, limit);
-    commandHoldTimer.unref?.();
+      const path = await literalPath(root, ["conversations", `${sessionId}.db`]);
+      if (run !== target || target.done.settled || target.activitySeq !== seq || !preAnswerCommandHoldReady(target)) return;
+      if (runningAgents().length > 0 || pendingPermissions > 0) {
+        armCommandHold(target);
+        return;
+      }
+      const step = path ? stepReader.lastStepAfter(path, target.stepIndex) : void 0;
+      if (run !== target || target.done.settled || target.activitySeq !== seq || !preAnswerCommandHoldReady(target)) return;
+      if (runningAgents().length > 0 || pendingPermissions > 0) {
+        armCommandHold(target);
+        return;
+      }
+      if (step?.type !== AGY_PLANNER_RESPONSE_STEP_TYPE && step?.type !== AGY_ERROR_STEP_TYPE) {
+        armCommandHold(target);
+        return;
+      }
+    }
+    target.commandHoldRelease = true;
+    for (const id of target.openTools) target.releasedTools.add(id);
+    diagnose("releasing prompt after commandHoldMs while background command(s) stayed open");
+    client.notify("session/cancel", { sessionId });
+    clearCommandHoldGrace();
+    commandHoldGraceTimer = setTimeout(() => {
+      commandHoldGraceTimer = void 0;
+      if (run !== target || target.done.settled || target.outstanding === 0 || !target.commandHoldRelease) return;
+      void finalizeReleasedPrompt(target, { closeAfter: true });
+    }, interruptGraceMs);
+    commandHoldGraceTimer.unref?.();
   };
   const dbPath = () => isAgyId(sessionId) ? join2(root, "conversations", `${sessionId}.db`) : void 0;
   const sleepAbortable = (ms, signal) => {
@@ -3807,14 +3883,121 @@ ${prompt}` : prompt
     ...error.stopReason !== void 0 ? { stopReason: error.stopReason } : {},
     ...target.lastMessage ? { text: target.lastMessage } : {}
   });
+  const tryResumeAfter404 = async (target, outcome) => {
+    if (!outcome.resumeWith || target.outcomeResumed || target.kind !== "turn" || isolated || options.ephemeral) {
+      return false;
+    }
+    let canRetry = true;
+    if (outcome.stepIndex !== void 0) {
+      target.stepIndex = outcome.stepIndex;
+    } else {
+      const refreshed = await recordStepIndex(target);
+      if (target.done.settled) return true;
+      if (target.cancelRequested) {
+        finish(target, { error: target.interruption ?? runAborted("agy") });
+        return true;
+      }
+      canRetry = refreshed;
+    }
+    if (!canRetry) return false;
+    target.outcomeResumed = true;
+    target.answered = false;
+    target.repliedSinceAnswer = false;
+    target.replyOpen = false;
+    target.freshReply = false;
+    target.commandHoldRelease = false;
+    target.releaseAcked = false;
+    target.cancelErrorAfterRelease = false;
+    target.releaseFinalizing = false;
+    target.releasedTools.clear();
+    delete target.lastResponse;
+    delete target.promptError;
+    target.buffer = "";
+    target.lastMessage = target.lastCleanMessage;
+    target.promptLastMessage = "";
+    target.stepReadError = false;
+    clearReplyTimer();
+    diagnose(`transient NOT_FOUND (404); retrying once with "${outcome.resumeWith}"`);
+    if (target.done.settled) return true;
+    if (target.cancelRequested) {
+      finish(target, { error: target.interruption ?? runAborted("agy") });
+      return true;
+    }
+    sendPrompt(target, [{ type: "text", text: formatPromptText(outcome.resumeWith) }]);
+    armInactivity();
+    return true;
+  };
+  const suppressReleasedTools = (target) => {
+    for (const id of target.releasedTools) {
+      suppressedTools.add(id);
+      target.openTools.delete(id);
+      toolCalls.delete(id);
+    }
+  };
+  const finalizeReleasedPrompt = async (target, { closeAfter }) => {
+    if (target.done.settled || target.releaseFinalizing) return;
+    target.releaseFinalizing = true;
+    const finishInterrupted = () => {
+      suppressReleasedTools(target);
+      if (closeAfter) retiring = true;
+      finish(target, { error: target.interruption ?? runAborted("agy") });
+      if (closeAfter) void close();
+    };
+    try {
+      flush(target);
+      if (target.cancelRequested) {
+        finishInterrupted();
+        return;
+      }
+      target.checkingOutcome = true;
+      clearInactivity();
+      let outcome;
+      try {
+        outcome = await outcomeError(target, "end_turn");
+      } finally {
+        target.checkingOutcome = false;
+      }
+      if (target.done.settled) return;
+      if (target.cancelRequested) {
+        finishInterrupted();
+        return;
+      }
+      suppressReleasedTools(target);
+      if (outcome) {
+        if (!closeAfter && await tryResumeAfter404(target, outcome)) return;
+        if (closeAfter) retiring = true;
+        finish(target, { error: outcome.error });
+        if (outcome.error.broken || closeAfter) {
+          if (closeAfter) diagnose("agy did not answer session/cancel after commandHoldMs; closing session");
+          void close();
+        }
+        return;
+      }
+      if (closeAfter) retiring = true;
+      await settleSuccess(target);
+      if (closeAfter) {
+        diagnose("agy did not answer session/cancel after commandHoldMs; closing session");
+        void close();
+      }
+    } finally {
+      if (target.done.settled) target.releaseFinalizing = false;
+    }
+  };
   const promptsAnswered = async (target) => {
     if (target.done.settled) return;
     flush(target);
     if (target.cancelRequested) {
+      if (target.commandHoldRelease) suppressReleasedTools(target);
       finish(target, { error: target.interruption ?? runAborted("agy") });
       return;
     }
     const response = target.lastResponse;
+    if (target.commandHoldRelease) {
+      if (target.releaseAcked || target.cancelErrorAfterRelease) {
+        await finalizeReleasedPrompt(target, { closeAfter: false });
+        return;
+      }
+    }
     if (!response) {
       finish(target, { error: target.promptError ?? new AgyTurnError("agy answered no prompt") });
       return;
@@ -3835,42 +4018,7 @@ ${prompt}` : prompt
         return;
       }
       if (outcome) {
-        if (outcome.resumeWith && !target.outcomeResumed && target.kind === "turn" && !isolated && !options.ephemeral) {
-          let canRetry = true;
-          if (outcome.stepIndex !== void 0) {
-            target.stepIndex = outcome.stepIndex;
-          } else {
-            const refreshed = await recordStepIndex(target);
-            if (target.done.settled) return;
-            if (target.cancelRequested) {
-              finish(target, { error: target.interruption ?? runAborted("agy") });
-              return;
-            }
-            canRetry = refreshed;
-          }
-          if (canRetry) {
-            target.outcomeResumed = true;
-            target.answered = false;
-            target.repliedSinceAnswer = false;
-            target.replyOpen = false;
-            delete target.lastResponse;
-            delete target.promptError;
-            target.buffer = "";
-            target.lastMessage = target.lastCleanMessage;
-            target.promptLastMessage = "";
-            target.stepReadError = false;
-            clearReplyTimer();
-            diagnose(`transient NOT_FOUND (404); retrying once with "${outcome.resumeWith}"`);
-            if (target.done.settled) return;
-            if (target.cancelRequested) {
-              finish(target, { error: target.interruption ?? runAborted("agy") });
-              return;
-            }
-            sendPrompt(target, [{ type: "text", text: formatPromptText(outcome.resumeWith) }]);
-            armInactivity();
-            return;
-          }
-        }
+        if (await tryResumeAfter404(target, outcome)) return;
         finish(target, { error: outcome.error });
         if (outcome.error.broken) void closeWith(outcome.error);
         return;
@@ -3901,18 +4049,30 @@ ${prompt}` : prompt
   };
   const sendPrompt = (target, blocks, steer) => {
     target.outstanding += 1;
+    target.activitySeq += 1;
+    target.freshReply = false;
+    target.replyOpen = true;
+    if (!target.holding) clearCommandHold();
     quietUntilPrompt = false;
     armPromptAgentCheck();
     const previous = target.outstanding > 1;
     client.request("session/prompt", { sessionId, prompt: blocks }, null).then(
       (response) => {
         target.outstanding -= 1;
-        if (isRecord(response)) target.lastResponse = response;
+        if (isRecord(response)) {
+          target.lastResponse = response;
+          if (target.commandHoldRelease && (response.stopReason === "cancelled" || response.stopReason === "end_turn")) {
+            target.releaseAcked = true;
+          }
+        }
         if (steer && !steer.settled) steer.resolve();
         if (!steer) for (const pending of target.steers.splice(0)) pending.resolve();
         if (target.outstanding === 0) {
+          clearCommandHoldGrace();
           target.answered = true;
           void promptsAnswered(target);
+        } else if (target.outstanding === 1 && !target.holding && !commandHoldTimer && preAnswerCommandHoldReady(target)) {
+          armCommandHold(target);
         }
       },
       (error) => {
@@ -3922,10 +4082,14 @@ ${prompt}` : prompt
           if (!steer.settled) steer.reject(new SteerRejectedError(failure.message));
         } else {
           target.promptError = failure;
+          if (target.commandHoldRelease && isCancelRpcError(failure)) target.cancelErrorAfterRelease = true;
         }
         if (target.outstanding === 0) {
+          clearCommandHoldGrace();
           target.answered = true;
           void promptsAnswered(target);
+        } else if (target.outstanding === 1 && !target.holding && !commandHoldTimer && preAnswerCommandHoldReady(target)) {
+          armCommandHold(target);
         }
       }
     );
@@ -3955,12 +4119,17 @@ ${prompt}` : prompt
   const handleToolUpdate = (target, update) => {
     const id = typeof update.toolCallId === "string" ? update.toolCallId : void 0;
     if (!id) return;
-    const merged = mergeAgyToolCall(toolCalls.get(id), update);
+    const existing = toolCalls.get(id);
+    const merged = mergeAgyToolCall(existing, update);
     if (!merged) return;
     toolCalls.set(id, merged);
-    if (!target) return;
+    if (!target) {
+      if (isTerminalToolStatus(merged.status)) toolCalls.delete(id);
+      return;
+    }
     if (!target.toolUses.has(id)) {
       target.toolUses.add(id);
+      if (!existing) target.freshReply = false;
       flush(target);
       if (isolated) {
         client.notify("session/cancel", { sessionId });
@@ -4008,6 +4177,7 @@ ${prompt}` : prompt
           safeCallback(() => target.callbacks.onToolResult?.(resultInfo));
         }
       }
+      if (target.releasedTools.has(id)) suppressedTools.add(id);
       toolCalls.delete(id);
     } else {
       target.openTools.add(id);
@@ -4015,6 +4185,9 @@ ${prompt}` : prompt
   };
   const handleUpdate = (update) => {
     const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
+    if ((kind === "tool_call" || kind === "tool_call_update") && typeof update.toolCallId === "string" && suppressedTools.has(update.toolCallId)) {
+      return;
+    }
     switch (kind) {
       case "config_option_update":
         applyConfig(update.configOptions);
@@ -4038,10 +4211,17 @@ ${prompt}` : prompt
         break;
     }
     let target = run;
+    const updateToolId = typeof update.toolCallId === "string" ? update.toolCallId : void 0;
+    const updateStatus = typeof update.status === "string" ? update.status : void 0;
+    const isPassivePreAnswerToolUpdate = Boolean(
+      target && !target.answered && kind === "tool_call_update" && updateToolId !== void 0 && (target.toolUses.has(updateToolId) || toolCalls.has(updateToolId)) && (isNonDaemonExecute(toolCalls.get(updateToolId)) || isTerminalToolStatus(updateStatus))
+    );
     if (!target && isOutput(kind)) target = startContinuation("output");
     if (target) armInactivity();
-    if (target && isOutput(kind)) {
+    if (target && isOutput(kind) && !isPassivePreAnswerToolUpdate) {
+      target.activitySeq += 1;
       target.replyOpen = true;
+      if (!target.holding) clearCommandHold();
       if (target.answered) target.repliedSinceAnswer = true;
     }
     if (target && kind === "usage_update") target.replyOpen = false;
@@ -4055,6 +4235,7 @@ ${prompt}` : prompt
         if (!target || !text3) return;
         target.buffer += text3;
         target.outputChars += text3.length;
+        if (text3.trim().length > 0) target.freshReply = true;
         if (isolated && target.outputChars > ISOLATED_MAX_OUTPUT_CHARS) {
           client.notify("session/cancel", { sessionId });
           target.cancelRequested = true;
@@ -4067,11 +4248,16 @@ ${prompt}` : prompt
         return;
       }
       case "agent_thought_chunk":
+        if (target) target.freshReply = false;
         if (target?.buffer.trim()) flush(target);
         return;
       case "tool_call":
       case "tool_call_update":
         handleToolUpdate(target, update);
+        if (target && isPassivePreAnswerToolUpdate && !target.holding) {
+          if (!preAnswerCommandHoldReady(target)) clearCommandHold();
+          else if (!commandHoldTimer) armCommandHold(target);
+        }
         return;
       case "plan": {
         const plan = target && sessionId ? agyPlanToolUse(sessionId, update) : void 0;
@@ -4096,6 +4282,7 @@ ${prompt}` : prompt
         target.usage = usage;
         if (target.answered || target.kind === "continuation") flush(target);
         safeCallback(() => target.callbacks.onUsage?.(usage));
+        if (!target.holding && !commandHoldTimer && preAnswerCommandHoldReady(target)) armCommandHold(target);
         return;
       }
       case "compaction_update": {
@@ -4274,8 +4461,15 @@ ${prompt}` : prompt
       holding: false,
       answered: false,
       replyOpen: false,
+      freshReply: false,
+      activitySeq: 0,
       repliedSinceAnswer: false,
       cancelRequested: false,
+      commandHoldRelease: false,
+      releaseAcked: false,
+      cancelErrorAfterRelease: false,
+      releaseFinalizing: false,
+      releasedTools: /* @__PURE__ */ new Set(),
       outcomeResumed: false,
       checkingOutcome: false,
       stepReadError: false,
@@ -4285,6 +4479,7 @@ ${prompt}` : prompt
   }
   const interrupt = (target, error) => {
     if (target.done.settled) return;
+    clearCommandHoldGrace();
     target.interruption = error;
     target.ended.abort();
     if (target.outstanding === 0) {
@@ -4302,7 +4497,7 @@ ${prompt}` : prompt
     target.done.promise.then(() => clearTimeout(grace), () => clearTimeout(grace));
   };
   const start = async (kind, turnOptions) => {
-    if (closed) throw new Error("agy session is closed");
+    if (closed || retiring) throw new Error("agy session is closed");
     if (run && run.kind !== "continuation") throw new Error("agy session already has an active turn");
     if (turnOptions.signal?.aborted) throw runAborted("agy");
     const previous = run;
@@ -4412,7 +4607,7 @@ ${prompt}` : prompt
     },
     steer({ prompt }) {
       const target = run;
-      if (closed || !target || target.kind !== "turn" || target.outstanding === 0 || target.done.settled || target.cancelRequested) {
+      if (closed || !target || target.kind !== "turn" || target.outstanding === 0 || target.done.settled || target.cancelRequested || target.commandHoldRelease) {
         return Promise.reject(new SteerRejectedError("agy session has no prompt running to steer"));
       }
       const accepted = createDeferred();

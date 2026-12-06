@@ -2479,3 +2479,1069 @@ describe("process exit", () => {
   });
 });
 
+describe("pre-answer command hold", () => {
+  const execCmd = (id: string, command = "jest --watch") => ({
+    toolCallId: id,
+    name: "run_command",
+    kind: "execute",
+    title: command,
+    rawInput: { CommandLine: command, IsDaemon: false },
+  });
+
+  const subagent = (id: string, role = "Worker") => ({
+    toolCallId: id,
+    name: "invoke_subagent",
+    kind: "other",
+    title: "Run invoke_subagent",
+    rawInput: { Role: role, TypeName: "research" },
+  });
+
+  it("releases a prompt blocked on a backgrounded command after commandHoldMs, with stepReader and with stepReader: null", async () => {
+    for (const withDb of [true, false]) {
+      const dir = home();
+      if (withDb) makeConversationDb(dir);
+      const command = execCmd("call_bg", "pnpm exec jest");
+      let promptId: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...command, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All checks passed." } });
+          fake.update({ sessionUpdate: "usage_update", used: 300_000, size: 1_048_576 });
+          // agy 1.5.25 does not answer session/prompt while command is running.
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.update({ sessionUpdate: "tool_call_update", ...command, status: "failed" });
+          fake.respond(promptId, {
+            stopReason: "cancelled",
+            usage: { inputTokens: 100, outputTokens: 25, cachedReadTokens: 80, cachedWriteTokens: 0, thoughtTokens: 10, totalTokens: 215 },
+          });
+          return true;
+        },
+      });
+      const diagnostics: string[] = [];
+      const texts: string[] = [];
+      const reader: AgyStepReader | null = withDb
+        ? {
+            lastIndex: () => 10,
+            lastStepAfter: () => ({ index: 12, type: 15, payload: null, reachedModel: true }),
+          }
+        : null;
+      const session = await open(agy, {
+        env: { HOME: dir },
+        stepReader: reader,
+        commandHoldMs: 50,
+        onDiagnostic: (msg) => diagnostics.push(msg),
+      });
+      const result = await session.runTurn({
+        prompt: "run tests",
+        onAssistantText: (text) => texts.push(text),
+      });
+      expect(result).toMatchObject({
+        text: "All checks passed.",
+        exitCode: 0,
+        sessionId: SESSION,
+        usage: { contextTokens: 300_000, inputTokens: 100, outputTokens: 25, cachedInputTokens: 80 },
+      });
+      expect(texts).toEqual(["All checks passed."]);
+      expect(methods(agy)).toContain("session/cancel");
+      expect(diagnostics.some((msg) => msg.includes("commandHoldMs"))).toBe(true);
+      expect(session.closed).toBe(false);
+      await session.close();
+    }
+  });
+
+  it("filters late and duplicate post-cancel tool_call_update events without suppressing unrelated idle continuations", async () => {
+    const cmd1 = execCmd("call_t1", "sleep 60");
+    const cmd2 = execCmd("call_t2", "sleep 60");
+    let currentPromptId: RpcMessage["id"];
+    let turnNum = 0;
+    const agy = setup({
+      onPrompt(message, fake) {
+        turnNum += 1;
+        currentPromptId = message.id;
+        if (turnNum === 1) {
+          fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ALPHA" } });
+          fake.update({ sessionUpdate: "usage_update", used: 12_000, size: 1_048_576 });
+        } else {
+          fake.update({ sessionUpdate: "tool_call", ...cmd2, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "BETA" } });
+          fake.update({ sessionUpdate: "usage_update", used: 13_000, size: 1_048_576 });
+          // Duplicate late update for Turn 1's cancelled tool arrives while Turn 2's hold is armed.
+          setTimeout(() => {
+            fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "failed" });
+          }, 15);
+        }
+      },
+      onRequest(message, fake) {
+        if (message.method !== "session/cancel") return false;
+        if (turnNum === 1) {
+          // Respond first, then send the terminal tool_call_update AFTER acknowledgment.
+          fake.respond(currentPromptId, { stopReason: "cancelled" });
+          setTimeout(() => {
+            fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "failed" });
+          }, 5);
+        } else {
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd2, status: "failed" });
+          fake.respond(currentPromptId, { stopReason: "cancelled" });
+        }
+        return true;
+      },
+    });
+    const continuations: string[] = [];
+    let continuationStarts = 0;
+    const session = await open(agy, {
+      commandHoldMs: 50,
+      onContinuation: () => {
+        continuationStarts += 1;
+        return {
+          onAssistantText: (text) => continuations.push(text),
+        };
+      },
+    });
+
+    const r1 = await session.runTurn({ prompt: "first" });
+    expect(r1.text).toBe("ALPHA");
+    // Wait past the late terminal update from Turn 1 — it must NOT trigger a continuation.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(continuationStarts).toBe(0);
+    expect(continuations).toEqual([]);
+
+    // An unrelated idle continuation after a forced-release turn still works.
+    agy.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Idle notice." } });
+    agy.update({ sessionUpdate: "usage_update", used: 12_100, size: 1_048_576 });
+    await vi.waitFor(() => expect(continuations).toEqual(["Idle notice."]));
+    expect(continuationStarts).toBe(1);
+
+    // Turn 2 must not see Turn 1's duplicate tool_call_update or have its hold disarmed by it.
+    const t2Uses: Array<string | undefined> = [];
+    const t2Results: Array<string | undefined> = [];
+    const r2 = await session.runTurn({
+      prompt: "second",
+      onToolUse: (u) => t2Uses.push(u.callId),
+      onToolResult: (r) => t2Results.push(r.callId),
+    });
+    expect(r2.text).toBe("BETA");
+    expect(t2Uses).toEqual(["call_t2"]);
+    expect(t2Results).toEqual(["call_t2"]);
+    await session.close();
+  });
+
+  it("still releases when one of three open commands completes without a new model reply", async () => {
+    const c1 = execCmd("call_1", "jest a");
+    const c2 = execCmd("call_2", "jest b");
+    const c3 = execCmd("call_3", "jest c");
+    let promptId: RpcMessage["id"];
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptId = message.id;
+        fake.update({ sessionUpdate: "tool_call", ...c1, status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call", ...c2, status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call", ...c3, status: "in_progress" });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Committed." } });
+        fake.update({ sessionUpdate: "usage_update", used: 50_000, size: 1_048_576 });
+        setTimeout(() => {
+          fake.update({ sessionUpdate: "tool_call_update", ...c1, status: "completed", rawOutput: { exit_code: 0 } });
+        }, 15);
+      },
+      onRequest(message, fake) {
+        if (message.method !== "session/cancel") return false;
+        fake.update({ sessionUpdate: "tool_call_update", ...c2, status: "failed" });
+        fake.update({ sessionUpdate: "tool_call_update", ...c3, status: "failed" });
+        fake.respond(promptId, { stopReason: "cancelled" });
+        return true;
+      },
+    });
+    const session = await open(agy, { commandHoldMs: 50 });
+    const result = await session.runTurn({ prompt: "go" });
+    expect(result.text).toBe("Committed.");
+    expect(methods(agy)).toContain("session/cancel");
+    await session.close();
+  });
+
+  it("does not let noisy in_progress updates from a held command reset the hold forever", async () => {
+    const command = execCmd("call_noisy", "npm run watch");
+    let promptId: RpcMessage["id"];
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptId = message.id;
+        fake.update({ sessionUpdate: "tool_call", ...command, status: "in_progress" });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+        fake.update({ sessionUpdate: "usage_update", used: 20_000, size: 1_048_576 });
+      },
+      onRequest(message, fake) {
+        if (message.method !== "session/cancel") return false;
+        fake.update({ sessionUpdate: "tool_call_update", ...command, status: "failed" });
+        fake.respond(promptId, { stopReason: "cancelled" });
+        return true;
+      },
+    });
+    const session = await open(agy, { commandHoldMs: 60 });
+    const turn = session.runTurn({ prompt: "go" });
+    const noise = setInterval(() => {
+      agy.update({ sessionUpdate: "tool_call_update", ...command, status: "in_progress", rawOutput: { output: "tick" } });
+    }, 15);
+    try {
+      expect((await turn).text).toBe("Done.");
+    } finally {
+      clearInterval(noise);
+      await session.close();
+    }
+  });
+
+  it("does not cancel foreground commands, empty replies, stale preambles, MCP tools, daemons, or schedules", async () => {
+    const cases: Array<{
+      name: string;
+      emit: (fake: FakeAgy) => void;
+    }> = [
+      {
+        name: "foreground command after preamble",
+        emit(fake) {
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Running build now." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          fake.update({ sessionUpdate: "tool_call", ...execCmd("call_fg", "xcodebuild"), status: "in_progress" });
+        },
+      },
+      {
+        name: "empty reply (thought + usage_update only)",
+        emit(fake) {
+          fake.update({ sessionUpdate: "tool_call", ...execCmd("call_bg"), status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        },
+      },
+      {
+        name: "open MCP tool alongside leaked execute",
+        emit(fake) {
+          fake.update({ sessionUpdate: "tool_call", ...execCmd("call_bg"), status: "in_progress" });
+          fake.update({
+            sessionUpdate: "tool_call",
+            toolCallId: "call_mcp",
+            name: "mcp_merlo_wait_for_task",
+            kind: "other",
+            title: "Run mcp_merlo_wait_for_task",
+            status: "in_progress",
+            _meta: { is_mcp_tool_call: true },
+          });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Waiting." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        },
+      },
+      {
+        name: "open daemon alongside leaked execute",
+        emit(fake) {
+          fake.update({
+            sessionUpdate: "tool_call",
+            toolCallId: "call_daemon",
+            name: "run_command",
+            kind: "execute",
+            title: "bun run dev",
+            rawInput: { CommandLine: "bun run dev", IsDaemon: true },
+            status: "in_progress",
+          });
+          fake.update({ sessionUpdate: "tool_call", ...execCmd("call_bg"), status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Ready." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        },
+      },
+      {
+        name: "open schedule alongside leaked execute",
+        emit(fake) {
+          fake.update({
+            sessionUpdate: "tool_call",
+            toolCallId: "call_sched",
+            name: "schedule",
+            kind: "other",
+            title: "Run schedule",
+            status: "in_progress",
+          });
+          fake.update({ sessionUpdate: "tool_call", ...execCmd("call_bg"), status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Scheduled." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        },
+      },
+    ];
+
+    for (const scenario of cases) {
+      const agy = setup({ onPrompt: (_m, fake) => scenario.emit(fake) });
+      const session = await open(agy, { commandHoldMs: 30 });
+      let settled = false;
+      const turn = session.runTurn({ prompt: scenario.name });
+      void turn.then(() => { settled = true; }, () => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      expect(settled, scenario.name).toBe(false);
+      expect(methods(agy), scenario.name).not.toContain("session/cancel");
+      await session.close();
+      await turn.catch(() => {});
+    }
+  });
+
+  it("defers pre-answer release when stepReader reports missing, tool-call (132), or system (101) step, and invalidates on mid-await activity", async () => {
+    for (const step of [
+      undefined,
+      { index: 11, type: 132, payload: null, reachedModel: true },
+      { index: 11, type: 101, payload: null, reachedModel: true },
+    ]) {
+      const dir = home();
+      makeConversationDb(dir);
+      const agy = setup({
+        onPrompt(_m, fake) {
+          fake.update({ sessionUpdate: "tool_call", ...execCmd("call_bg"), status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Maybe done." } });
+          fake.update({ sessionUpdate: "usage_update", used: 5000, size: 1_048_576 });
+        },
+      });
+      const reader: AgyStepReader = {
+        lastIndex: () => 10,
+        lastStepAfter: () => step,
+      };
+      const session = await open(agy, { env: { HOME: dir }, stepReader: reader, commandHoldMs: 30 });
+      let settled = false;
+      const turn = session.runTurn({ prompt: "go" });
+      void turn.then(() => { settled = true; }, () => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      expect(settled).toBe(false);
+      expect(methods(agy)).not.toContain("session/cancel");
+      await session.close();
+      await turn.catch(() => {});
+    }
+
+    // Activity arriving while stepReader check runs invalidates the release.
+    const dir = home();
+    makeConversationDb(dir);
+    let promptId: RpcMessage["id"];
+    let checks = 0;
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptId = message.id;
+        fake.update({ sessionUpdate: "tool_call", ...execCmd("call_bg"), status: "in_progress" });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Part 1." } });
+        fake.update({ sessionUpdate: "usage_update", used: 5000, size: 1_048_576 });
+      },
+      onRequest(message, fake) {
+        if (message.method !== "session/cancel") return false;
+        fake.respond(promptId, { stopReason: "cancelled" });
+        return true;
+      },
+    });
+    const reader: AgyStepReader = {
+      lastIndex: () => 10,
+      lastStepAfter() {
+        checks += 1;
+        if (checks === 1) {
+          // New model thought arrives synchronously during the first check before cancel can fire.
+          agy.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Wait, more work." } });
+        }
+        return { index: 12, type: 15, payload: null, reachedModel: true };
+      },
+    };
+    const session = await open(agy, { env: { HOME: dir }, stepReader: reader, commandHoldMs: 30 });
+    let settled = false;
+    const turn = session.runTurn({ prompt: "go" });
+    void turn.then(() => { settled = true; }, () => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(checks).toBe(1);
+    expect(settled).toBe(false);
+    expect(methods(agy)).not.toContain("session/cancel");
+    await session.close();
+    await turn.catch(() => {});
+  });
+
+  it("defers while a subagent is running and releases once it reports, with or without onBackgroundAgentUpdate", async () => {
+    for (const withListener of [true, false]) {
+      const dir = home();
+      const root = join(dir, ".gemini", "antigravity-cli");
+      const cmd = execCmd("call_bg");
+      let promptId: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...subagent("call_sub", "Helper"), status: "in_progress" });
+          fake.update({ sessionUpdate: "tool_call_update", ...subagent("call_sub", "Helper"), status: "completed" });
+          writeSubagent(root, SESSION, "child-1", { role: "Helper" });
+          writeLaunchMessage(root, SESSION, "child-1", "call_sub");
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Launched." } });
+          fake.update({ sessionUpdate: "usage_update", used: 8000, size: 1_048_576 });
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd, status: "failed" });
+          fake.respond(promptId, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const session = await open(agy, { env: { HOME: dir }, commandHoldMs: 40 });
+      let settled = false;
+      const updates: BackgroundAgentInfo[] = [];
+      const turn = session.runTurn({
+        prompt: "go",
+        ...(withListener ? { onBackgroundAgentUpdate: (info) => updates.push(info) } : {}),
+      });
+      void turn.then(() => { settled = true; }, () => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(settled).toBe(false);
+      // Subagent reports completion while parent prompt stays blocked on cmd.
+      writeReport(root, SESSION, "child-1", "m1", "helper finished", "2026-12-06T17:10:00.000Z");
+      expect((await turn).text).toBe("Launched.");
+      if (withListener) expect(updates.at(-1)?.status).toBe("completed");
+      await session.close();
+    }
+  });
+
+  it("handles steer, abort, step-17 errors, pre-release RPC failures, and 404 retry past interruptGraceMs", async () => {
+    // 1. Steer disarms the hold and stale preamble after steer does not trigger hold.
+    {
+      const cmd = execCmd("call_bg");
+      let p1!: RpcMessage["id"];
+      let p2!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          if (!p1) {
+            p1 = message.id;
+            fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "First reply." } });
+            fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          } else {
+            p2 = message.id;
+            // After steer, only a usage_update arrives without fresh assistant text.
+            fake.update({ sessionUpdate: "usage_update", used: 1100, size: 1_048_576 });
+          }
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 60 });
+      let settled = false;
+      const turn = session.runTurn({ prompt: "go" });
+      void turn.then(() => { settled = true; }, () => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const steer = session.steer({ prompt: "keep working" });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(settled).toBe(false);
+      expect(methods(agy)).not.toContain("session/cancel");
+      agy.update({ sessionUpdate: "tool_call_update", ...cmd, status: "completed", rawOutput: { exit_code: 0 } });
+      agy.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "finishing" } });
+      agy.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Steered done." } });
+      agy.respond(p1, { stopReason: "end_turn" });
+      agy.respond(p2, { stopReason: "end_turn" });
+      await steer;
+      expect((await turn).text).toBe("Steered done.");
+      await session.close();
+    }
+
+    // 2. Steer during commandHoldRelease rejects; user abort during cancel window rejects with AbortError.
+    {
+      const cmd = execCmd("call_bg");
+      let promptId!: RpcMessage["id"];
+      let cancelled = false;
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        },
+        onRequest(message) {
+          if (message.method === "session/cancel") {
+            cancelled = true;
+            return true;
+          }
+          return false;
+        },
+      });
+      const controller = new AbortController();
+      const session = await open(agy, { commandHoldMs: 30, interruptGraceMs: 200 });
+      const turn = session.runTurn({ prompt: "go", signal: controller.signal });
+      await vi.waitFor(() => expect(cancelled).toBe(true));
+      await expect(session.steer({ prompt: "too late" })).rejects.toBeInstanceOf(SteerRejectedError);
+      controller.abort();
+      agy.respond(promptId, { stopReason: "cancelled" });
+      await expect(turn).rejects.toBeInstanceOf(AbortError);
+      await session.close();
+    }
+
+    // 3. Cancel acknowledgment clears commandHoldGraceTimer so a 404 retry outlasting interruptGraceMs succeeds cleanly.
+    {
+      const dir = home();
+      makeConversationDb(dir);
+      const cmd = execCmd("call_bg");
+      let promptCount = 0;
+      let p1!: RpcMessage["id"];
+      let p2!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptCount += 1;
+          if (promptCount === 1) {
+            p1 = message.id;
+            fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Partial." } });
+            fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          } else {
+            p2 = message.id;
+            // Retry takes longer than interruptGraceMs (40ms).
+            setTimeout(() => {
+              fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Recovered." } });
+              fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+              fake.respond(p2, { stopReason: "end_turn" });
+            }, 90);
+          }
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd, status: "failed" });
+          fake.respond(p1, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      let stepCalls = 0;
+      const reader: AgyStepReader = {
+        lastIndex: () => 10,
+        lastStepAfter() {
+          stepCalls += 1;
+          if (stepCalls <= 2) {
+            return {
+              index: 12,
+              type: 17,
+              payload: new TextEncoder().encode("Error 404, Message: edge gone, Status: NOT_FOUND"),
+              reachedModel: true,
+            };
+          }
+          return { index: 14, type: 15, payload: null, reachedModel: true };
+        },
+      };
+      const session = await open(agy, { env: { HOME: dir }, stepReader: reader, commandHoldMs: 30, interruptGraceMs: 40 });
+      const result = await session.runTurn({ prompt: "go" });
+      expect(result.text).toBe("Recovered.");
+      expect(promptCount).toBe(2);
+      expect(session.closed).toBe(false);
+      await session.close();
+    }
+
+    // 4. Step 17 quota error while background command is open still rejects with AgyTurnError.
+    {
+      const dir = home();
+      makeConversationDb(dir);
+      const cmd = execCmd("call_bg");
+      let promptId!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ Third-party quota reached." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd, status: "failed" });
+          fake.respond(promptId, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const reader: AgyStepReader = {
+        lastIndex: () => 10,
+        lastStepAfter: () => ({
+          index: 12,
+          type: 17,
+          payload: new TextEncoder().encode("Error 429, Message: quota hit, Status: RESOURCE_EXHAUSTED reason:QUOTA_EXHAUSTED"),
+          reachedModel: true,
+        }),
+      };
+      const session = await open(agy, { env: { HOME: dir }, stepReader: reader, commandHoldMs: 30 });
+      await expect(session.runTurn({ prompt: "go" })).rejects.toMatchObject({ name: "AgyTurnError", kind: "usage_limit" });
+      await session.close();
+    }
+
+    // 5. Pre-release RPC failure is preserved and not swallowed as cancellation.
+    {
+      const cmd = execCmd("call_bg");
+      const agy = setup({
+        onPrompt(message, fake) {
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Partial." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          setTimeout(() => fake.fail(message.id, { code: -32603, message: "boom" }), 10);
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 80 });
+      await expect(session.runTurn({ prompt: "go" })).rejects.toMatchObject({ name: "AgyTurnError", message: "boom" });
+      await session.close();
+    }
+  });
+
+  it("settles with the flushed reply and closes the session if agy ignores session/cancel, while still honoring timeoutMs during fallback", async () => {
+    // 1. Wedged agy ignores session/cancel -> grace fallback settles cleanly and closes session.
+    {
+      const cmd = execCmd("call_wedged");
+      const diagnostics: string[] = [];
+      const agy = setup({
+        onPrompt(_m, fake) {
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Final answer." } });
+          fake.update({ sessionUpdate: "usage_update", used: 9000, size: 1_048_576 });
+        },
+      });
+      const session = await open(agy, {
+        commandHoldMs: 30,
+        interruptGraceMs: 40,
+        onDiagnostic: (msg) => diagnostics.push(msg),
+      });
+      const result = await session.runTurn({ prompt: "go" });
+      expect(result.text).toBe("Final answer.");
+      expect(result.exitCode).toBe(0);
+      await vi.waitFor(() => expect(session.closed).toBe(true));
+      expect(diagnostics.some((msg) => msg.includes("closing session"))).toBe(true);
+    }
+
+    // 2. User timeout during grace fallback's outcomeError polling rejects with TimeoutError instead of resolving as success.
+    {
+      const dir = home();
+      makeConversationDb(dir);
+      const cmd = execCmd("call_wedged2");
+      const agy = setup({
+        onPrompt(_m, fake) {
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Final answer." } });
+          fake.update({ sessionUpdate: "usage_update", used: 9000, size: 1_048_576 });
+        },
+      });
+      let reads = 0;
+      let fallbackPollStarted!: () => void;
+      const fallbackPolling = new Promise<void>((resolve) => { fallbackPollStarted = resolve; });
+      const reader: AgyStepReader = {
+        lastIndex: () => 10,
+        lastStepAfter() {
+          reads += 1;
+          // First read (pre-cancel check) returns step 15; fallback outcomeError poll gets step 132 so it polls slowly.
+          if (reads === 1) return { index: 12, type: 15, payload: null, reachedModel: true };
+          fallbackPollStarted();
+          return { index: 12, type: 132, payload: null, reachedModel: true };
+        },
+      };
+      const controller = new AbortController();
+      const session = await open(agy, {
+        env: { HOME: dir },
+        stepReader: reader,
+        commandHoldMs: 25,
+        interruptGraceMs: 25,
+        outcomePollDelaysMs: [150, 150],
+      });
+      const turn = session.runTurn({ prompt: "go", signal: controller.signal });
+      await fallbackPolling;
+      expect(reads).toBeGreaterThanOrEqual(2);
+      controller.abort();
+      await expect(turn).rejects.toBeInstanceOf(AbortError);
+      await session.close();
+    }
+  });
+
+  it("handles review edge cases: non-cancel RPC errors after cancel, steer dropping to 1, non-command tool finishing, prior-turn daemon, mid-lookup permission, repeated usage, stale tool cleanup, and retiring on closeAfter", async () => {
+    // 1. Non-cancellation RPC error (AgyAuthError) after session/cancel is preserved.
+    {
+      const cmd = execCmd("call_auth");
+      let promptId!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Partial." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.fail(promptId, { code: -32000, message: "Authentication required" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 30 });
+      await expect(session.runTurn({ prompt: "go" })).rejects.toBeInstanceOf(AgyAuthError);
+      await session.close();
+    }
+
+    // 2. Steered reply + usage arrives while outstanding===2, then original prompt answers -> hold arms and releases.
+    {
+      const cmd = execCmd("call_steer");
+      let p1!: RpcMessage["id"];
+      let p2!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          if (!p1) {
+            p1 = message.id;
+            fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          } else {
+            p2 = message.id;
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Steered reply." } });
+            fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+            // Original prompt answers after steered usage arrived, dropping outstanding from 2 to 1.
+            setTimeout(() => fake.respond(p1, { stopReason: "end_turn" }), 10);
+          }
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd, status: "failed" });
+          fake.respond(p2, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 40 });
+      const turn = session.runTurn({ prompt: "first" });
+      await vi.waitFor(() => expect(agy.prompts()).toHaveLength(1));
+      const steer = session.steer({ prompt: "second" });
+      await steer;
+      expect((await turn).text).toBe("Steered reply.");
+      await session.close();
+    }
+
+    // 3. Last non-command tool finishes after final text + usage -> hold arms and releases.
+    {
+      const cmd = execCmd("call_bg");
+      const read = { toolCallId: "call_read", name: "read_file", kind: "read", title: "Read x" };
+      let promptId!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "tool_call", ...read, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+          fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+          setTimeout(() => fake.update({ sessionUpdate: "tool_call_update", ...read, status: "completed", rawOutput: { content: "ok" } }), 15);
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd, status: "failed" });
+          fake.respond(promptId, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 40 });
+      expect((await session.runTurn({ prompt: "go" })).text).toBe("Done.");
+      await session.close();
+    }
+
+    // 4. Daemon left open from Turn 1 prevents Turn 2 from sending session/cancel.
+    {
+      const daemon = {
+        toolCallId: "call_d1",
+        name: "run_command",
+        kind: "execute",
+        title: "bun run dev",
+        rawInput: { CommandLine: "bun run dev", IsDaemon: true },
+      };
+      const cmd2 = execCmd("call_bg2");
+      let turnNum = 0;
+      const agy = setup({
+        onPrompt(message, fake) {
+          turnNum += 1;
+          if (turnNum === 1) {
+            fake.update({ sessionUpdate: "tool_call", ...daemon, status: "in_progress" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Server started." } });
+            fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+            fake.respond(message.id, { stopReason: "end_turn" });
+          } else {
+            fake.update({ sessionUpdate: "tool_call", ...cmd2, status: "in_progress" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Turn 2 reply." } });
+            fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+          }
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 30 });
+      expect((await session.runTurn({ prompt: "start dev" })).text).toBe("Server started.");
+      let settled = false;
+      const turn2 = session.runTurn({ prompt: "run test" });
+      void turn2.then(() => { settled = true; }, () => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      expect(settled).toBe(false);
+      expect(methods(agy)).not.toContain("session/cancel");
+      await session.close();
+      await turn2.catch(() => {});
+    }
+
+    // 5. Permission arriving during step lookup defers cancel and re-arms hold once answered.
+    {
+      const dir = home();
+      makeConversationDb(dir);
+      const cmd = execCmd("call_bg_perm");
+      let promptId!: RpcMessage["id"];
+      let stepReads = 0;
+      let answerPerm!: (answer: string) => void;
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Ready." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd, status: "failed" });
+          fake.respond(promptId, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const reader: AgyStepReader = {
+        lastIndex: () => 10,
+        lastStepAfter() {
+          stepReads += 1;
+          if (stepReads === 1) {
+            agy.ask("perm-1", "session/request_permission", {
+              sessionId: SESSION,
+              toolCall: { toolCallId: "interaction_1", name: "ask_question" },
+              options: [{ optionId: "ok", kind: "allow_once" }],
+            });
+          }
+          return { index: 12, type: 15, payload: null, reachedModel: true };
+        },
+      };
+      const session = await open(agy, { env: { HOME: dir }, stepReader: reader, commandHoldMs: 35 });
+      let settled = false;
+      const turn = session.runTurn({
+        prompt: "go",
+        onPermissionRequest: () => new Promise<string>((resolve) => { answerPerm = resolve; }),
+      });
+      void turn.then(() => { settled = true; }, () => { settled = true; });
+      await vi.waitFor(() => expect(answerPerm).toBeDefined());
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(settled).toBe(false);
+      expect(methods(agy)).not.toContain("session/cancel");
+      answerPerm("ok");
+      expect((await turn).text).toBe("Ready.");
+      await session.close();
+    }
+
+    // 6. Repeated usage_update ticks do not reset an already-armed hold.
+    {
+      const cmd = execCmd("call_usage");
+      let promptId!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Finished." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd, status: "failed" });
+          fake.respond(promptId, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 60 });
+      const turn = session.runTurn({ prompt: "go" });
+      const usageTicks = setInterval(() => {
+        agy.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+      }, 20);
+      try {
+        expect((await turn).text).toBe("Finished.");
+      } finally {
+        clearInterval(usageTicks);
+        await session.close();
+      }
+    }
+
+    // 7. Cancel ack before terminal update removes released ID from live state so 404 retry does not re-cancel.
+    {
+      const dir = home();
+      makeConversationDb(dir);
+      const cmd = execCmd("call_stale");
+      let promptCount = 0;
+      let p1!: RpcMessage["id"];
+      let p2!: RpcMessage["id"];
+      let cancels = 0;
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptCount += 1;
+          if (promptCount === 1) {
+            p1 = message.id;
+            fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Partial." } });
+            fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          } else {
+            p2 = message.id;
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Retry prose." } });
+            fake.update({ sessionUpdate: "usage_update", used: 1500, size: 1_048_576 });
+            setTimeout(() => fake.respond(p2, { stopReason: "end_turn" }), 80);
+          }
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          cancels += 1;
+          // Acknowledge WITHOUT sending tool_call_update(failed) first.
+          fake.respond(p1, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      let reads = 0;
+      const reader: AgyStepReader = {
+        lastIndex: () => 10,
+        lastStepAfter() {
+          reads += 1;
+          if (reads <= 2) {
+            return { index: 12, type: 17, payload: new TextEncoder().encode("Error 404, Message: edge gone, Status: NOT_FOUND"), reachedModel: true };
+          }
+          return { index: 14, type: 15, payload: null, reachedModel: true };
+        },
+      };
+      const session = await open(agy, { env: { HOME: dir }, stepReader: reader, commandHoldMs: 30 });
+      expect((await session.runTurn({ prompt: "go" })).text).toBe("Retry prose.");
+      expect(cancels).toBe(1);
+      await session.close();
+    }
+
+    // 8. Grace-expiry closeAfter blocks a follow-up runTurn started from onUsage before close() completes.
+    {
+      const cmd = execCmd("call_retire");
+      const agy = setup({
+        onPrompt(_m, fake) {
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Final." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 25, interruptGraceMs: 25 });
+      let secondTurnError: unknown;
+      let usageCalls = 0;
+      const result = await session.runTurn({
+        prompt: "go",
+        onUsage() {
+          usageCalls += 1;
+          // Second onUsage comes from finish() right before close().
+          if (usageCalls === 2) {
+            void session.runTurn({ prompt: "too late" }).catch((err: unknown) => { secondTurnError = err; });
+          }
+        },
+      });
+      expect(result.text).toBe("Final.");
+      await vi.waitFor(() => expect(secondTurnError).toBeInstanceOf(Error));
+      expect((secondTurnError as Error).message).toMatch(/closed/);
+      await vi.waitFor(() => expect(session.closed).toBe(true));
+    }
+
+    // 9. Prior-turn subagent protects Turn 2 from session-wide cancel; idle daemon completion unblocks Turn 2; cross-turn command completion preserves Turn 2's hold; failed-to-cancel RPC error is preserved; abort during grace fallback closes wedged session.
+    {
+      // 9a. Idle daemon completion between turns does not block Turn 2.
+      const daemon = { toolCallId: "call_idle_d", name: "run_command", kind: "execute", title: "dev", rawInput: { CommandLine: "dev", IsDaemon: true } };
+      const cmd2 = execCmd("call_t2_bg");
+      let turnNum = 0;
+      let p2!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          turnNum += 1;
+          if (turnNum === 1) {
+            fake.update({ sessionUpdate: "tool_call", ...daemon, status: "in_progress" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Up." } });
+            fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+            fake.respond(message.id, { stopReason: "end_turn" });
+          } else {
+            p2 = message.id;
+            fake.update({ sessionUpdate: "tool_call", ...cmd2, status: "in_progress" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "T2." } });
+            fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+          }
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd2, status: "failed" });
+          fake.respond(p2, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 30 });
+      expect((await session.runTurn({ prompt: "t1" })).text).toBe("Up.");
+      // Daemon exits while idle (no onContinuation installed).
+      agy.update({ sessionUpdate: "tool_call_update", ...daemon, status: "completed", rawOutput: { exit_code: 0 } });
+      await tick();
+      expect((await session.runTurn({ prompt: "t2" })).text).toBe("T2.");
+      await session.close();
+    }
+    {
+      // 9b. Cross-turn command completion does not disarm Turn 2's pre-answer hold.
+      const cmd1 = execCmd("call_c1");
+      const cmd2 = execCmd("call_c2");
+      let turnNum = 0;
+      let p2!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          turnNum += 1;
+          if (turnNum === 1) {
+            fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started 1" } });
+            fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+            fake.respond(message.id, { stopReason: "end_turn" });
+          } else {
+            p2 = message.id;
+            fake.update({ sessionUpdate: "tool_call", ...cmd2, status: "in_progress" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started 2" } });
+            fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+            setTimeout(() => fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "completed" }), 10);
+          }
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.respond(p2, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 30 });
+      expect((await session.runTurn({ prompt: "t1" })).text).toBe("Started 1");
+      expect((await session.runTurn({ prompt: "t2" })).text).toBe("Started 2");
+      await session.close();
+    }
+    {
+      // 9c. -32603 "failed to cancel command" is preserved as an error, not treated as cancel ack.
+      const cmd = execCmd("call_err");
+      let promptId!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Partial." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.fail(promptId, { code: -32603, message: "failed to cancel command" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 30 });
+      await expect(session.runTurn({ prompt: "go" })).rejects.toMatchObject({ name: "AgyTurnError", message: "failed to cancel command" });
+      await session.close();
+    }
+    {
+      // 9d. Prior-turn running subagent blocks Turn 2 from sending session-wide cancel.
+      const dir = home();
+      const root = join(dir, ".gemini", "antigravity-cli");
+      const cmd2 = execCmd("call_bg_sub");
+      let turnNum = 0;
+      const agy = setup({
+        onPrompt(message, fake) {
+          turnNum += 1;
+          if (turnNum === 1) {
+            fake.update({ sessionUpdate: "tool_call", ...subagent("call_prev_sub", "Prev"), status: "in_progress" });
+            fake.update({ sessionUpdate: "tool_call_update", ...subagent("call_prev_sub", "Prev"), status: "completed" });
+            writeSubagent(root, SESSION, "prev-child", { role: "Prev" });
+            writeLaunchMessage(root, SESSION, "prev-child", "call_prev_sub");
+            fake.respond(message.id, { stopReason: "end_turn" });
+          } else {
+            fake.update({ sessionUpdate: "tool_call", ...cmd2, status: "in_progress" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Turn 2." } });
+            fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+          }
+        },
+      });
+      const session = await open(agy, { env: { HOME: dir }, commandHoldMs: 30 });
+      await expect(session.runTurn({ prompt: "t1", timeoutMs: 20 })).rejects.toBeInstanceOf(TimeoutError);
+      let settled = false;
+      const t2 = session.runTurn({ prompt: "t2" });
+      void t2.then(() => { settled = true; }, () => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      expect(settled).toBe(false);
+      expect(methods(agy)).not.toContain("session/cancel");
+      await session.close();
+      await t2.catch(() => {});
+    }
+  });
+});
+
+

@@ -162,9 +162,14 @@ export interface CreateAgySessionOptions {
    * closes before ending. Default 3 s. */
   replyQuietMs?: number;
   /** End a turn this long after agy answered when only commands it left
-   * running hold it, so a stray long command can't keep the turn open. What
-   * agy says once they finish goes to `onContinuation`, or is dropped.
-   * Running subagents still hold the turn. Off unless given. */
+   * running hold it, so a stray long command can't keep the turn open. After
+   * agy sends `end_turn`, the runner stops waiting on held commands and
+   * schedules without cancelling them (what agy says later goes to
+   * `onContinuation` or is dropped). When agy instead holds `session/prompt`
+   * open behind backgrounded non-daemon `execute` commands, the runner sends
+   * `session/cancel` to stop those commands and settle the turn; open daemons,
+   * schedules, other tools, and running subagents prevent that cancellation.
+   * Off unless given. */
   commandHoldMs?: number;
   /** Fail a turn that sees no update for this long while nothing it waits on
    * is open. Off unless given. */
@@ -289,9 +294,26 @@ interface Run {
   answered: boolean;
   /** agy has sent output since its last usage update. */
   replyOpen: boolean;
+  /** agy has sent non-whitespace assistant text since the latest prompt,
+   * thought, or tool launch. */
+  freshReply: boolean;
+  /** Incremented on each prompt or model/new-tool output to invalidate
+   * in-flight async pre-answer hold checks. */
+  activitySeq: number;
   /** agy has sent output of its own since every prompt answered. */
   repliedSinceAnswer: boolean;
   cancelRequested: boolean;
+  /** Pre-answer `commandHoldMs` sent `session/cancel` to release a prompt
+   * blocked solely on backgrounded commands. */
+  commandHoldRelease: boolean;
+  /** The outstanding prompt resolved with `cancelled`/`end_turn` after `commandHoldRelease`. */
+  releaseAcked: boolean;
+  /** A prompt RPC rejected with a cancellation code after `commandHoldRelease`. */
+  cancelErrorAfterRelease: boolean;
+  /** Prevents duplicate finalization if prompt acknowledgment races grace fallback. */
+  releaseFinalizing: boolean;
+  /** Background command IDs open when `commandHoldRelease` fired. */
+  releasedTools: Set<string>;
   interruption?: Error;
   usage?: TokenUsage;
   usedBefore?: number;
@@ -427,6 +449,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
 
   let sessionId = options.resumeSessionId ?? "";
   let closed = false;
+  let retiring = false;
   let closePromise: Promise<void> | undefined;
   let configOptions: ConfigOption[] = [];
   let currentMode: string | undefined;
@@ -440,6 +463,9 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   /** Subagents that ended in a finished run: their entries are dropped, the
    * ids kept so a late update cannot start them again. */
   const endedAgents = new Set<string>();
+  /** Tool IDs cancelled by pre-answer `commandHoldMs` release: late or
+   * duplicate updates from agy are ignored before routing or timer updates. */
+  const suppressedTools = new Set<string>();
   /** The context size agy last measured, or undefined once a compaction has
    * replaced the history it counted and agy has measured nothing since. */
   let lastUsage: TokenUsage | undefined;
@@ -457,6 +483,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
   let promptAgentTimer: ReturnType<typeof setTimeout> | undefined;
   let commandHoldTimer: ReturnType<typeof setTimeout> | undefined;
+  let commandHoldGraceTimer: ReturnType<typeof setTimeout> | undefined;
 
   const currentModel = (): string | undefined => {
     const option = findOption(configOptions, "model");
@@ -575,6 +602,32 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
   };
 
+  const isNonDaemonExecute = (call: AgyToolCall | undefined): boolean =>
+    call !== undefined && call.kind === "execute" && !isAgyDaemon(call);
+
+  const isCancelRpcError = (error: Error): boolean =>
+    error instanceof AgyTurnError
+    && (error.code === -32800 || /^(?:request\s+)?cancell?ed$/i.test(error.message.trim()));
+
+  const preAnswerCommandHoldReady = (target: Run): boolean => {
+    if (options.commandHoldMs === undefined) return false;
+    if (target.kind !== "turn" || target.outstanding !== 1 || target.answered || target.holding) return false;
+    if (target.cancelRequested || target.commandHoldRelease || target.checkingOutcome) return false;
+    if (target.replyOpen || !target.freshReply) return false;
+    // Check session-wide live daemons and schedules too so protected work left
+    // open by an earlier turn prevents a cascade-wide session/cancel.
+    for (const call of toolCalls.values()) {
+      if (isTerminalToolStatus(call.status)) continue;
+      if (isAgyDaemon(call) || (toolOutlivesPrompt(call) && call.kind !== "execute")) return false;
+    }
+    let hasCommand = false;
+    for (const id of target.openTools) {
+      if (!isNonDaemonExecute(toolCalls.get(id))) return false;
+      hasCommand = true;
+    }
+    return hasCommand;
+  };
+
   const heldTools = (target: Run): boolean => [...target.openTools].some((id) => {
     const call = toolCalls.get(id);
     return call !== undefined && toolOutlivesPrompt(call);
@@ -626,6 +679,16 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     replyTimer = undefined;
   };
 
+  const clearCommandHold = (): void => {
+    if (commandHoldTimer) clearTimeout(commandHoldTimer);
+    commandHoldTimer = undefined;
+  };
+
+  const clearCommandHoldGrace = (): void => {
+    if (commandHoldGraceTimer) clearTimeout(commandHoldGraceTimer);
+    commandHoldGraceTimer = undefined;
+  };
+
   const finish = (target: Run, outcome: { result?: RunResult; error?: Error }): void => {
     if (target.done.settled) return;
     if (run === target) {
@@ -638,8 +701,8 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     // The next run reads on its own schedule.
     if (promptAgentTimer) clearTimeout(promptAgentTimer);
     promptAgentTimer = undefined;
-    if (commandHoldTimer) clearTimeout(commandHoldTimer);
-    commandHoldTimer = undefined;
+    clearCommandHold();
+    clearCommandHoldGrace();
     for (const id of target.agents) {
       if (agents.get(id)?.info.status === "running") continue;
       agents.delete(id);
@@ -793,24 +856,74 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   /** Stop waiting on commands agy left running once `commandHoldMs` has
    * passed. Subagents report back, and a reply agy is sending or a question
    * it is asking is still the turn's, so while any is under way the wait
-   * starts over; once nothing but commands holds the turn, it ends. */
+   * starts over; once nothing but commands holds the turn, it ends. Also
+   * handles agy 1.5.25 holding `session/prompt` open behind backgrounded
+   * non-daemon commands after streaming a final reply and `usage_update`. */
   const armCommandHold = (target: Run): void => {
     const limit = options.commandHoldMs;
     if (limit === undefined) return;
-    if (commandHoldTimer) clearTimeout(commandHoldTimer);
+    clearCommandHold();
     commandHoldTimer = setTimeout(() => {
       commandHoldTimer = undefined;
-      if (run !== target || target.done.settled || !target.holding) return;
-      // A reply holds the turn while its quiet timer runs; once that has run out, a reply agy never closed holds it no longer.
-      const replying = target.repliedSinceAnswer && replyTimer !== undefined;
-      // Something else holds the turn, or nothing does yet: wait again, since a reply to a subagent can still leave a command running after it.
-      if (!heldTools(target) || runningAgents(target).length > 0 || replying || pendingPermissions > 0) {
+      if (run !== target || target.done.settled) return;
+      if (target.holding) {
+        // A reply holds the turn while its quiet timer runs; once that has run out, a reply agy never closed holds it no longer.
+        const replying = target.repliedSinceAnswer && replyTimer !== undefined;
+        // Something else holds the turn, or nothing does yet: wait again, since a reply to a subagent can still leave a command running after it.
+        if (!heldTools(target) || runningAgents(target).length > 0 || replying || pendingPermissions > 0) {
+          armCommandHold(target);
+          return;
+        }
+        void settleSuccess(target);
+        return;
+      }
+      void tryPreAnswerCommandHold(target);
+    }, limit);
+    commandHoldTimer.unref?.();
+  };
+
+  const tryPreAnswerCommandHold = async (target: Run): Promise<void> => {
+    if (run !== target || target.done.settled || !preAnswerCommandHoldReady(target)) return;
+    const seq = target.activitySeq;
+    await refreshAgents();
+    if (run !== target || target.done.settled || target.activitySeq !== seq || !preAnswerCommandHoldReady(target)) return;
+    if (runningAgents().length > 0 || pendingPermissions > 0) {
+      armCommandHold(target);
+      return;
+    }
+    if (stepReader !== undefined) {
+      if (target.stepIndex === undefined) {
         armCommandHold(target);
         return;
       }
-      void settleSuccess(target);
-    }, limit);
-    commandHoldTimer.unref?.();
+      const path = await literalPath(root, ["conversations", `${sessionId}.db`]);
+      if (run !== target || target.done.settled || target.activitySeq !== seq || !preAnswerCommandHoldReady(target)) return;
+      if (runningAgents().length > 0 || pendingPermissions > 0) {
+        armCommandHold(target);
+        return;
+      }
+      const step = path ? stepReader.lastStepAfter(path, target.stepIndex) : undefined;
+      if (run !== target || target.done.settled || target.activitySeq !== seq || !preAnswerCommandHoldReady(target)) return;
+      if (runningAgents().length > 0 || pendingPermissions > 0) {
+        armCommandHold(target);
+        return;
+      }
+      if (step?.type !== AGY_PLANNER_RESPONSE_STEP_TYPE && step?.type !== AGY_ERROR_STEP_TYPE) {
+        armCommandHold(target);
+        return;
+      }
+    }
+    target.commandHoldRelease = true;
+    for (const id of target.openTools) target.releasedTools.add(id);
+    diagnose("releasing prompt after commandHoldMs while background command(s) stayed open");
+    client.notify("session/cancel", { sessionId });
+    clearCommandHoldGrace();
+    commandHoldGraceTimer = setTimeout(() => {
+      commandHoldGraceTimer = undefined;
+      if (run !== target || target.done.settled || target.outstanding === 0 || !target.commandHoldRelease) return;
+      void finalizeReleasedPrompt(target, { closeAfter: true });
+    }, interruptGraceMs);
+    commandHoldGraceTimer.unref?.();
   };
 
   const dbPath = (): string | undefined =>
@@ -932,15 +1045,136 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     ...(target.lastMessage ? { text: target.lastMessage } : {}),
   });
 
+  /** Retries a transient post-model 404 once inside the same turn. Returns
+   * true when a retry prompt was sent or the run already settled. */
+  const tryResumeAfter404 = async (target: Run, outcome: AgyTurnOutcome): Promise<boolean> => {
+    if (
+      !outcome.resumeWith
+      || target.outcomeResumed
+      || target.kind !== "turn"
+      || isolated
+      || options.ephemeral
+    ) {
+      return false;
+    }
+    let canRetry = true;
+    if (outcome.stepIndex !== undefined) {
+      target.stepIndex = outcome.stepIndex;
+    } else {
+      const refreshed = await recordStepIndex(target);
+      if (target.done.settled) return true;
+      if (target.cancelRequested) {
+        finish(target, { error: target.interruption ?? runAborted("agy") });
+        return true;
+      }
+      canRetry = refreshed;
+    }
+    if (!canRetry) return false;
+    target.outcomeResumed = true;
+    target.answered = false;
+    target.repliedSinceAnswer = false;
+    target.replyOpen = false;
+    target.freshReply = false;
+    target.commandHoldRelease = false;
+    target.releaseAcked = false;
+    target.cancelErrorAfterRelease = false;
+    target.releaseFinalizing = false;
+    target.releasedTools.clear();
+    delete target.lastResponse;
+    delete target.promptError;
+    target.buffer = "";
+    target.lastMessage = target.lastCleanMessage;
+    target.promptLastMessage = "";
+    target.stepReadError = false;
+    clearReplyTimer();
+    diagnose(`transient NOT_FOUND (404); retrying once with "${outcome.resumeWith}"`);
+    if (target.done.settled) return true;
+    if (target.cancelRequested) {
+      finish(target, { error: target.interruption ?? runAborted("agy") });
+      return true;
+    }
+    sendPrompt(target, [{ type: "text", text: formatPromptText(outcome.resumeWith) }]);
+    armInactivity();
+    return true;
+  };
+
+  const suppressReleasedTools = (target: Run): void => {
+    for (const id of target.releasedTools) {
+      suppressedTools.add(id);
+      target.openTools.delete(id);
+      toolCalls.delete(id);
+    }
+  };
+
+  /** Shared finalization for a prompt released via pre-answer `commandHoldMs`,
+   * whether `session/prompt` acknowledged `session/cancel` or timed out the
+   * cancel grace period. */
+  const finalizeReleasedPrompt = async (target: Run, { closeAfter }: { closeAfter: boolean }): Promise<void> => {
+    if (target.done.settled || target.releaseFinalizing) return;
+    target.releaseFinalizing = true;
+    const finishInterrupted = (): void => {
+      suppressReleasedTools(target);
+      if (closeAfter) retiring = true;
+      finish(target, { error: target.interruption ?? runAborted("agy") });
+      if (closeAfter) void close();
+    };
+    try {
+      flush(target);
+      if (target.cancelRequested) {
+        finishInterrupted();
+        return;
+      }
+      target.checkingOutcome = true;
+      clearInactivity();
+      let outcome: AgyTurnOutcome | undefined;
+      try {
+        outcome = await outcomeError(target, "end_turn");
+      } finally {
+        target.checkingOutcome = false;
+      }
+      if (target.done.settled) return;
+      if (target.cancelRequested) {
+        finishInterrupted();
+        return;
+      }
+      suppressReleasedTools(target);
+      if (outcome) {
+        if (!closeAfter && await tryResumeAfter404(target, outcome)) return;
+        if (closeAfter) retiring = true;
+        finish(target, { error: outcome.error });
+        if (outcome.error.broken || closeAfter) {
+          if (closeAfter) diagnose("agy did not answer session/cancel after commandHoldMs; closing session");
+          void close();
+        }
+        return;
+      }
+      if (closeAfter) retiring = true;
+      await settleSuccess(target);
+      if (closeAfter) {
+        diagnose("agy did not answer session/cancel after commandHoldMs; closing session");
+        void close();
+      }
+    } finally {
+      if (target.done.settled) target.releaseFinalizing = false;
+    }
+  };
+
   /** Every prompt of the run has answered: decide how the run ends. */
   const promptsAnswered = async (target: Run): Promise<void> => {
     if (target.done.settled) return;
     flush(target);
     if (target.cancelRequested) {
+      if (target.commandHoldRelease) suppressReleasedTools(target);
       finish(target, { error: target.interruption ?? runAborted("agy") });
       return;
     }
     const response = target.lastResponse;
+    if (target.commandHoldRelease) {
+      if (target.releaseAcked || target.cancelErrorAfterRelease) {
+        await finalizeReleasedPrompt(target, { closeAfter: false });
+        return;
+      }
+    }
     if (!response) {
       finish(target, { error: target.promptError ?? new AgyTurnError("agy answered no prompt") });
       return;
@@ -963,48 +1197,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         return;
       }
       if (outcome) {
-        if (
-          outcome.resumeWith
-          && !target.outcomeResumed
-          && target.kind === "turn"
-          && !isolated
-          && !options.ephemeral
-        ) {
-          let canRetry = true;
-          if (outcome.stepIndex !== undefined) {
-            target.stepIndex = outcome.stepIndex;
-          } else {
-            const refreshed = await recordStepIndex(target);
-            if (target.done.settled) return;
-            if (target.cancelRequested) {
-              finish(target, { error: target.interruption ?? runAborted("agy") });
-              return;
-            }
-            canRetry = refreshed;
-          }
-          if (canRetry) {
-            target.outcomeResumed = true;
-            target.answered = false;
-            target.repliedSinceAnswer = false;
-            target.replyOpen = false;
-            delete target.lastResponse;
-            delete target.promptError;
-            target.buffer = "";
-            target.lastMessage = target.lastCleanMessage;
-            target.promptLastMessage = "";
-            target.stepReadError = false;
-            clearReplyTimer();
-            diagnose(`transient NOT_FOUND (404); retrying once with "${outcome.resumeWith}"`);
-            if (target.done.settled) return;
-            if (target.cancelRequested) {
-              finish(target, { error: target.interruption ?? runAborted("agy") });
-              return;
-            }
-            sendPrompt(target, [{ type: "text", text: formatPromptText(outcome.resumeWith) }]);
-            armInactivity();
-            return;
-          }
-        }
+        if (await tryResumeAfter404(target, outcome)) return;
         finish(target, { error: outcome.error });
         if (outcome.error.broken) void closeWith(outcome.error);
         return;
@@ -1038,19 +1231,31 @@ async function openSession(context: OpenContext): Promise<AgySession> {
 
   const sendPrompt = (target: Run, blocks: Array<Record<string, unknown>>, steer?: Deferred<void>): void => {
     target.outstanding += 1;
+    target.activitySeq += 1;
+    target.freshReply = false;
+    target.replyOpen = true;
+    if (!target.holding) clearCommandHold();
     quietUntilPrompt = false;
     armPromptAgentCheck();
     const previous = target.outstanding > 1;
     client.request("session/prompt", { sessionId, prompt: blocks }, null).then(
       (response) => {
         target.outstanding -= 1;
-        if (isRecord(response)) target.lastResponse = response;
+        if (isRecord(response)) {
+          target.lastResponse = response;
+          if (target.commandHoldRelease && (response.stopReason === "cancelled" || response.stopReason === "end_turn")) {
+            target.releaseAcked = true;
+          }
+        }
         if (steer && !steer.settled) steer.resolve();
         // The earlier prompt answering means agy took the steer.
         if (!steer) for (const pending of target.steers.splice(0)) pending.resolve();
         if (target.outstanding === 0) {
+          clearCommandHoldGrace();
           target.answered = true;
           void promptsAnswered(target);
+        } else if (target.outstanding === 1 && !target.holding && !commandHoldTimer && preAnswerCommandHoldReady(target)) {
+          armCommandHold(target);
         }
       },
       (error: unknown) => {
@@ -1060,10 +1265,14 @@ async function openSession(context: OpenContext): Promise<AgySession> {
           if (!steer.settled) steer.reject(new SteerRejectedError(failure.message));
         } else {
           target.promptError = failure;
+          if (target.commandHoldRelease && isCancelRpcError(failure)) target.cancelErrorAfterRelease = true;
         }
         if (target.outstanding === 0) {
+          clearCommandHoldGrace();
           target.answered = true;
           void promptsAnswered(target);
+        } else if (target.outstanding === 1 && !target.holding && !commandHoldTimer && preAnswerCommandHoldReady(target)) {
+          armCommandHold(target);
         }
       },
     );
@@ -1100,12 +1309,17 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   const handleToolUpdate = (target: Run | undefined, update: Record<string, unknown>): void => {
     const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
     if (!id) return;
-    const merged = mergeAgyToolCall(toolCalls.get(id), update);
+    const existing = toolCalls.get(id);
+    const merged = mergeAgyToolCall(existing, update);
     if (!merged) return;
     toolCalls.set(id, merged);
-    if (!target) return;
+    if (!target) {
+      if (isTerminalToolStatus(merged.status)) toolCalls.delete(id);
+      return;
+    }
     if (!target.toolUses.has(id)) {
       target.toolUses.add(id);
+      if (!existing) target.freshReply = false;
       flush(target);
       if (isolated) {
         client.notify("session/cancel", { sessionId });
@@ -1156,6 +1370,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         }
       }
       // Reported in full: keep no copy of its output for the session's life.
+      if (target.releasedTools.has(id)) suppressedTools.add(id);
       toolCalls.delete(id);
     } else {
       target.openTools.add(id);
@@ -1164,6 +1379,13 @@ async function openSession(context: OpenContext): Promise<AgySession> {
 
   const handleUpdate = (update: Record<string, unknown>): void => {
     const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
+    if (
+      (kind === "tool_call" || kind === "tool_call_update")
+      && typeof update.toolCallId === "string"
+      && suppressedTools.has(update.toolCallId)
+    ) {
+      return;
+    }
     switch (kind) {
       case "config_option_update":
         applyConfig(update.configOptions);
@@ -1188,10 +1410,22 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
 
     let target = run;
+    const updateToolId = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
+    const updateStatus = typeof update.status === "string" ? update.status : undefined;
+    const isPassivePreAnswerToolUpdate = Boolean(
+      target
+      && !target.answered
+      && kind === "tool_call_update"
+      && updateToolId !== undefined
+      && (target.toolUses.has(updateToolId) || toolCalls.has(updateToolId))
+      && (isNonDaemonExecute(toolCalls.get(updateToolId)) || isTerminalToolStatus(updateStatus)),
+    );
     if (!target && isOutput(kind)) target = startContinuation("output");
     if (target) armInactivity();
-    if (target && isOutput(kind)) {
+    if (target && isOutput(kind) && !isPassivePreAnswerToolUpdate) {
+      target.activitySeq += 1;
       target.replyOpen = true;
+      if (!target.holding) clearCommandHold();
       if (target.answered) target.repliedSinceAnswer = true;
     }
     if (target && kind === "usage_update") target.replyOpen = false;
@@ -1207,6 +1441,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         if (!target || !text) return;
         target.buffer += text;
         target.outputChars += text.length;
+        if (text.trim().length > 0) target.freshReply = true;
         if (isolated && target.outputChars > ISOLATED_MAX_OUTPUT_CHARS) {
           client.notify("session/cancel", { sessionId });
           target.cancelRequested = true;
@@ -1219,11 +1454,16 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         return;
       }
       case "agent_thought_chunk":
+        if (target) target.freshReply = false;
         if (target?.buffer.trim()) flush(target);
         return;
       case "tool_call":
       case "tool_call_update":
         handleToolUpdate(target, update);
+        if (target && isPassivePreAnswerToolUpdate && !target.holding) {
+          if (!preAnswerCommandHoldReady(target)) clearCommandHold();
+          else if (!commandHoldTimer) armCommandHold(target);
+        }
         return;
       case "plan": {
         const plan = target && sessionId ? agyPlanToolUse(sessionId, update) : undefined;
@@ -1254,6 +1494,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         // one message, whatever the quiet time then decides about the run.
         if (target.answered || target.kind === "continuation") flush(target);
         safeCallback(() => target.callbacks.onUsage?.(usage));
+        if (!target.holding && !commandHoldTimer && preAnswerCommandHoldReady(target)) armCommandHold(target);
         return;
       }
       case "compaction_update": {
@@ -1461,8 +1702,15 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       holding: false,
       answered: false,
       replyOpen: false,
+      freshReply: false,
+      activitySeq: 0,
       repliedSinceAnswer: false,
       cancelRequested: false,
+      commandHoldRelease: false,
+      releaseAcked: false,
+      cancelErrorAfterRelease: false,
+      releaseFinalizing: false,
+      releasedTools: new Set(),
       outcomeResumed: false,
       checkingOutcome: false,
       stepReadError: false,
@@ -1473,6 +1721,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
 
   const interrupt = (target: Run, error: Error): void => {
     if (target.done.settled) return;
+    clearCommandHoldGrace();
     target.interruption = error;
     target.ended.abort(); // pending permission requests answer "cancelled"
     if (target.outstanding === 0) {
@@ -1505,7 +1754,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       onPermissionRequest?: AgyPermissionCallback;
     },
   ): Promise<RunResult> => {
-    if (closed) throw new Error("agy session is closed");
+    if (closed || retiring) throw new Error("agy session is closed");
     if (run && run.kind !== "continuation") throw new Error("agy session already has an active turn");
     if (turnOptions.signal?.aborted) throw runAborted("agy");
 
@@ -1631,7 +1880,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     },
     steer({ prompt }) {
       const target = run;
-      if (closed || !target || target.kind !== "turn" || target.outstanding === 0 || target.done.settled || target.cancelRequested) {
+      if (closed || !target || target.kind !== "turn" || target.outstanding === 0 || target.done.settled || target.cancelRequested || target.commandHoldRelease) {
         return Promise.reject(new SteerRejectedError("agy session has no prompt running to steer"));
       }
       const accepted = createDeferred<void>();
