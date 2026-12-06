@@ -59,6 +59,7 @@ import {
   opencodeAgentStatus,
   opencodeBackgroundShell,
   opencodeChildSessionId,
+  opencodeTargetChildSessionId,
   opencodeToolName,
   opencodeToolResult,
   opencodeToolUse,
@@ -370,6 +371,8 @@ interface Run {
   toolResults: Set<string>;
   /** The parent's tool calls still running. */
   openTools: Set<string>;
+  /** `subagent` calls in this turn that targeted an existing child session via input `sessionID`. */
+  followUpTargets: Map<string, string>;
   /** The prompt answered while subagents still ran. */
   holding: boolean;
   /** While holding: the parent has replied since a subagent last finished. */
@@ -509,17 +512,17 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
   /** A finished `subagent` call named its child: tie them, correcting a
    * guess made in launch order when the child showed up first. */
   const nameChild = (target: Run, owner: string, callId: string, childId: string): void => {
+    unlinkCall(owner, callId);
     const existing = children.get(childId);
     if (!existing) {
       namedChildren.set(childId, { callId, details: launchDetails(callId) });
       return;
     }
     const guessed = existing.info.parentToolCallId;
-    unlinkCall(owner, callId);
     if (guessed !== callId) {
       existing.info = { ...existing.info, ...launchDetails(callId), parentToolCallId: callId };
-      // The call it was guessed against goes back to wait for its own child.
-      if (guessed && ![...children.values()].some((child) => child.info.parentToolCallId === guessed)) {
+      // The call it was guessed against goes back to wait for its own child, unless it targeted an existing child.
+      if (guessed && !target.followUpTargets.has(guessed) && ![...children.values()].some((child) => child.info.parentToolCallId === guessed)) {
         unlinkedCalls.set(owner, [guessed, ...(unlinkedCalls.get(owner) ?? [])]);
       }
       emitChild(existing);
@@ -611,6 +614,7 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
       // Updates still waiting on a link go out with the best guess there is.
       for (const child of children.values()) confirmChild(target, child);
       namedChildren.clear();
+      unlinkedCalls.clear();
       run = undefined;
       clearTimers();
     }
@@ -652,6 +656,16 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
   const timeoutHold = (target: Run): void => {
     if (target.done.settled) return;
     flush(target);
+    const activeIds = [...children.values()]
+      .filter((child) => child.info.status === "pending" || child.info.status === "running")
+      .map((child) => `${child.info.id}(${child.info.status})`);
+    const namedIds = [...namedChildren.keys()].filter((id) => !children.has(id));
+    const toolIds = [...target.openTools];
+    const reasons = [
+      activeIds.length ? `active children: ${activeIds.join(", ")}` : "",
+      namedIds.length ? `unconfirmed children: ${namedIds.join(", ")}` : "",
+      toolIds.length ? `open parent tools: ${toolIds.join(", ")}` : "",
+    ].filter(Boolean);
     interruptChildren();
     finish(target, {
       error: withText(
@@ -659,6 +673,7 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
         target.lastMessage,
       ),
     });
+    note(`OpenCode held turn timed out (${reasons.join("; ") || "no active hold items"})`);
     void close();
   };
 
@@ -809,6 +824,11 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     const owner = child ? child.info.id : sessionId;
     const parentToolCallId = child?.info.parentToolCallId;
     const isSubagent = opencodeToolName(merged) === "Agent";
+    const targetChildId = isSubagent ? opencodeTargetChildSessionId(merged) : undefined;
+    if (targetChildId) {
+      target.followUpTargets.set(id, targetChildId);
+      unlinkCall(owner, id);
+    }
     if (!target.toolSeen.has(id)) {
       target.toolSeen.add(id);
       if (!child) flush(target);
@@ -820,7 +840,7 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
         void closeWith(target.interruption);
         return;
       }
-      if (isSubagent && merged.status !== "failed") linkCall(owner, id);
+      if (isSubagent && merged.status !== "failed" && !target.followUpTargets.has(id)) linkCall(owner, id);
     }
     // OpenCode's pending update carries only some arguments (2.4.4 sends a
     // shell call's cwd before its command), so the use waits until the call
@@ -838,9 +858,12 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     if (!child) target.openTools.delete(id);
     if (!child && opencodeBackgroundShell(merged)) target.backgroundShell = true;
     if (isSubagent) {
-      const named = merged.status === "completed" ? opencodeChildSessionId(merged) : undefined;
       if (merged.status === "failed") unlinkCall(owner, id);
-      if (named) nameChild(target, owner, id, named);
+      else if (merged.status === "completed") {
+        const named = opencodeChildSessionId(merged);
+        const requested = target.followUpTargets.get(id);
+        if (named && named !== requested) nameChild(target, owner, id, named);
+      }
     }
     if (!target.toolResults.has(id)) {
       const info = opencodeToolResult(merged);
@@ -983,7 +1006,8 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
       }
       const now = Date.now();
       const ended = status === "completed" || status === "failed" || status === "interrupted";
-      child.info = { ...child.info, status, updatedAt: now, ...(ended ? { endedAt: now } : {}) };
+      const { endedAt: _priorEndedAt, ...base } = child.info;
+      child.info = { ...base, status, updatedAt: now, ...(ended ? { endedAt: now } : {}) };
       emitChild(child);
       if (ended) {
         // OpenCode wakes the parent when a subagent ends: wait for that reply.
@@ -1238,6 +1262,7 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     toolUses: new Set(),
     toolResults: new Set(),
     openTools: new Set(),
+    followUpTargets: new Map(),
     holding: false,
     replyStarted: false,
     permissionCancels: new Map(),

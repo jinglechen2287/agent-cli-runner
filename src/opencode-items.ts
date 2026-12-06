@@ -144,3 +144,13 @@ export function opencodeChildSessionId(call: AcpToolCall): string | undefined {
   }
   return undefined;
 }
+
+/** The existing child session a follow-up `subagent` call targets via its canonical `sessionID` input. */
+export function opencodeTargetChildSessionId(call: AcpToolCall): string | undefined {
+  for (const source of [call.rawInput, call.args]) {
+    if (!source) continue;
+    const value = source.sessionID;
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}

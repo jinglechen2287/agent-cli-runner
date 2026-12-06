@@ -5032,6 +5032,14 @@ function opencodeChildSessionId(call) {
   }
   return void 0;
 }
+function opencodeTargetChildSessionId(call) {
+  for (const source of [call.rawInput, call.args]) {
+    if (!source) continue;
+    const value = source.sessionID;
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return void 0;
+}
 
 // src/session-registry.ts
 function createSessionRegistry(busyError) {
@@ -5295,16 +5303,16 @@ async function openSession2(context) {
     };
   };
   const nameChild = (target, owner, callId, childId) => {
+    unlinkCall(owner, callId);
     const existing = children.get(childId);
     if (!existing) {
       namedChildren.set(childId, { callId, details: launchDetails(callId) });
       return;
     }
     const guessed = existing.info.parentToolCallId;
-    unlinkCall(owner, callId);
     if (guessed !== callId) {
       existing.info = { ...existing.info, ...launchDetails(callId), parentToolCallId: callId };
-      if (guessed && ![...children.values()].some((child) => child.info.parentToolCallId === guessed)) {
+      if (guessed && !target.followUpTargets.has(guessed) && ![...children.values()].some((child) => child.info.parentToolCallId === guessed)) {
         unlinkedCalls.set(owner, [guessed, ...unlinkedCalls.get(owner) ?? []]);
       }
       emitChild(existing);
@@ -5381,6 +5389,7 @@ async function openSession2(context) {
     if (run === target) {
       for (const child of children.values()) confirmChild(target, child);
       namedChildren.clear();
+      unlinkedCalls.clear();
       run = void 0;
       clearTimers();
     }
@@ -5413,6 +5422,14 @@ async function openSession2(context) {
   const timeoutHold = (target) => {
     if (target.done.settled) return;
     flush(target);
+    const activeIds = [...children.values()].filter((child) => child.info.status === "pending" || child.info.status === "running").map((child) => `${child.info.id}(${child.info.status})`);
+    const namedIds = [...namedChildren.keys()].filter((id) => !children.has(id));
+    const toolIds = [...target.openTools];
+    const reasons = [
+      activeIds.length ? `active children: ${activeIds.join(", ")}` : "",
+      namedIds.length ? `unconfirmed children: ${namedIds.join(", ")}` : "",
+      toolIds.length ? `open parent tools: ${toolIds.join(", ")}` : ""
+    ].filter(Boolean);
     interruptChildren();
     finish(target, {
       error: withText(
@@ -5420,6 +5437,7 @@ async function openSession2(context) {
         target.lastMessage
       )
     });
+    note(`OpenCode held turn timed out (${reasons.join("; ") || "no active hold items"})`);
     void close();
   };
   const syncHoldTimer = (target) => {
@@ -5551,6 +5569,11 @@ async function openSession2(context) {
     const owner = child ? child.info.id : sessionId;
     const parentToolCallId = child?.info.parentToolCallId;
     const isSubagent = opencodeToolName(merged) === "Agent";
+    const targetChildId = isSubagent ? opencodeTargetChildSessionId(merged) : void 0;
+    if (targetChildId) {
+      target.followUpTargets.set(id, targetChildId);
+      unlinkCall(owner, id);
+    }
     if (!target.toolSeen.has(id)) {
       target.toolSeen.add(id);
       if (!child) flush(target);
@@ -5561,7 +5584,7 @@ async function openSession2(context) {
         void closeWith(target.interruption);
         return;
       }
-      if (isSubagent && merged.status !== "failed") linkCall(owner, id);
+      if (isSubagent && merged.status !== "failed" && !target.followUpTargets.has(id)) linkCall(owner, id);
     }
     const argumentsArrived = merged.status !== void 0 && merged.status !== "pending";
     if (!target.toolUses.has(id) && argumentsArrived) {
@@ -5576,9 +5599,12 @@ async function openSession2(context) {
     if (!child) target.openTools.delete(id);
     if (!child && opencodeBackgroundShell(merged)) target.backgroundShell = true;
     if (isSubagent) {
-      const named = merged.status === "completed" ? opencodeChildSessionId(merged) : void 0;
       if (merged.status === "failed") unlinkCall(owner, id);
-      if (named) nameChild(target, owner, id, named);
+      else if (merged.status === "completed") {
+        const named = opencodeChildSessionId(merged);
+        const requested = target.followUpTargets.get(id);
+        if (named && named !== requested) nameChild(target, owner, id, named);
+      }
     }
     if (!target.toolResults.has(id)) {
       const info = opencodeToolResult(merged);
@@ -5710,7 +5736,8 @@ async function openSession2(context) {
       }
       const now = Date.now();
       const ended = status2 === "completed" || status2 === "failed" || status2 === "interrupted";
-      child.info = { ...child.info, status: status2, updatedAt: now, ...ended ? { endedAt: now } : {} };
+      const { endedAt: _priorEndedAt, ...base } = child.info;
+      child.info = { ...base, status: status2, updatedAt: now, ...ended ? { endedAt: now } : {} };
       emitChild(child);
       if (ended) {
         target.replyStarted = false;
@@ -5915,6 +5942,7 @@ async function openSession2(context) {
     toolUses: /* @__PURE__ */ new Set(),
     toolResults: /* @__PURE__ */ new Set(),
     openTools: /* @__PURE__ */ new Set(),
+    followUpTargets: /* @__PURE__ */ new Map(),
     holding: false,
     replyStarted: false,
     permissionCancels: /* @__PURE__ */ new Map(),

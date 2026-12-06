@@ -1019,6 +1019,270 @@ describe("OpenCode subagents", () => {
     opencode.update({ sessionUpdate: "agent_message_chunk", messageId: "late", content: { type: "text", text: "late" } });
     await vi.waitFor(() => expect(session.closed).toBe(true));
   });
+
+  it("finishes immediately when a resumed session follows up on a prior-process child with no child updates", async () => {
+    const OLD_CHILD = "ses_db37d40c5ffeAx1jfwpzg9253V";
+    let turns = 0;
+    const opencode = fakeOpencode({
+      onPrompt(message, fake) {
+        turns += 1;
+        if (turns === 1) {
+          // Replay both follow-ups (Resume + Stop), including a completed update that replaces rawInput with {}.
+          fake.update({ sessionUpdate: "tool_call", toolCallId: "call_resume", name: "subagent", status: "pending", rawInput: {} });
+          fake.update({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call_resume",
+            status: "in_progress",
+            rawInput: { agent: "general", sessionID: OLD_CHILD, description: "Resume phase 5a1" },
+          });
+          fake.update({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call_resume",
+            status: "completed",
+            rawInput: {},
+            content: [{ type: "content", content: { type: "text", text: `The subagent is working in the background (sessionID: ${OLD_CHILD}).` } }],
+          });
+          fake.update({ sessionUpdate: "tool_call", toolCallId: "call_stop", name: "subagent", status: "pending", rawInput: {} });
+          fake.update({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call_stop",
+            status: "completed",
+            rawInput: { agent: "general", sessionID: OLD_CHILD, description: "Stop phase 5a1 subagent" },
+            content: [{ type: "content", content: { type: "text", text: `The subagent is working in the background (sessionID: ${OLD_CHILD}).` } }],
+          });
+          fake.update({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Handed off to a new thread." } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+          return;
+        }
+        fake.update({ sessionUpdate: "agent_message_chunk", messageId: "m2", content: { type: "text", text: "Next turn works." } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(opencode, { resumeSessionId: SESSION, subagentHoldMs: 500 });
+    const first = await session.runTurn({ prompt: "how is it going?" });
+    expect(first.text).toBe("Handed off to a new thread.");
+    expect(session.closed).toBe(false);
+    const second = await session.runTurn({ prompt: "next" });
+    expect(second.text).toBe("Next turn works.");
+    await session.close();
+  });
+
+  it("does not requeue a follow-up call as a provisional parent when correcting an interleaved launch", async () => {
+    const OLD_CHILD = "ses_oldChild000001";
+    const CHILD_1 = "ses_newChild000001";
+    const CHILD_2 = "ses_newChild000002";
+    const opencode = fakeOpencode({
+      onPrompt(message, fake) {
+        // Follow-up F and launch L1 both announce pending with empty rawInput.
+        fake.update({ sessionUpdate: "tool_call", toolCallId: "call_followup", name: "subagent", status: "pending", rawInput: {} });
+        fake.update({ sessionUpdate: "tool_call", toolCallId: "call_launch_1", name: "subagent", status: "pending", rawInput: {} });
+        // L1's child shows up first and provisionally shifts call_followup.
+        fake.childUpdate({ childSessionId: CHILD_1, type: "status", status: "running" });
+        // Follow-up reveals its existing sessionID, then completes.
+        fake.update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_followup",
+          status: "in_progress",
+          rawInput: { agent: "general", sessionID: OLD_CHILD, description: "Follow-up" },
+        });
+        fake.update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_followup",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: `The subagent is working in the background (sessionID: ${OLD_CHILD}).` } }],
+        });
+        // L1 completes and corrects CHILD_1's parent from call_followup to call_launch_1.
+        fake.update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_launch_1",
+          status: "completed",
+          rawInput: { agent: "general", description: "Launch 1" },
+          content: [{ type: "content", content: { type: "text", text: `The subagent is working in the background (sessionID: ${CHILD_1}).` } }],
+        });
+        // Now a second new launch L2 starts; its child's first tool callback must use call_launch_2, never call_followup.
+        fake.update({ sessionUpdate: "tool_call", toolCallId: "call_launch_2", name: "subagent", status: "pending", rawInput: {} });
+        fake.childUpdate({ childSessionId: CHILD_2, type: "status", status: "running" });
+        fake.childUpdate({
+          childSessionId: CHILD_2,
+          type: "update",
+          update: { sessionUpdate: "tool_call", toolCallId: `${CHILD_2}:r`, name: "read", status: "in_progress", rawInput: { path: "b.txt" } },
+        });
+        fake.update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_launch_2",
+          status: "completed",
+          rawInput: { agent: "general", description: "Launch 2" },
+          content: [{ type: "content", content: { type: "text", text: `The subagent is working in the background (sessionID: ${CHILD_2}).` } }],
+        });
+        fake.childUpdate({ childSessionId: CHILD_1, type: "status", status: "completed" });
+        fake.childUpdate({ childSessionId: CHILD_2, type: "status", status: "completed" });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(opencode);
+    const firstParentByTool = new Map<string, string | undefined>();
+    await session.runTurn({
+      prompt: "interleaved",
+      onToolUse: (use) => {
+        if (use.callId && !firstParentByTool.has(use.callId)) firstParentByTool.set(use.callId, use.parentToolCallId);
+      },
+    });
+    expect(firstParentByTool.get(`${CHILD_2}:r`)).toBe("call_launch_2");
+    await session.close();
+  });
+
+  it("reuses a same-process child across two turns, clearing endedAt and keeping its launch parent", async () => {
+    let turns = 0;
+    const opencode = fakeOpencode({
+      onPrompt(message, fake) {
+        turns += 1;
+        if (turns === 1) {
+          subagentCall(fake);
+          fake.childUpdate({ type: "status", status: "completed" });
+          fake.update({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Turn 1 done." } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+          return;
+        }
+        fake.update({ sessionUpdate: "tool_call", toolCallId: "call_followup", name: "subagent", status: "pending", rawInput: {} });
+        fake.update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_followup",
+          status: "completed",
+          rawInput: { agent: "general", sessionID: CHILD, description: "Check one more file" },
+          content: [{ type: "content", content: { type: "text", text: `The subagent is working in the background (sessionID: ${CHILD}).` } }],
+        });
+        fake.childUpdate({ type: "status", status: "running" });
+        fake.respond(message.id, { stopReason: "end_turn" });
+        setTimeout(() => {
+          fake.childUpdate({ type: "status", status: "completed" });
+          fake.update({ sessionUpdate: "agent_message_chunk", messageId: "m2", content: { type: "text", text: "Turn 2 done." } });
+        }, 15);
+      },
+    });
+    const session = await open(opencode, { replyQuietMs: 15 });
+    const turn1 = await session.runTurn({ prompt: "start" });
+    expect(turn1.text).toBe("Turn 1 done.");
+    expect(session.closed).toBe(false);
+
+    const turn2Agents: Array<{ status: string; parent?: string; endedAt?: number }> = [];
+    const turn2 = await session.runTurn({
+      prompt: "follow up",
+      onBackgroundAgentUpdate: (info) => turn2Agents.push({
+        status: info.status,
+        ...(info.parentToolCallId !== undefined ? { parent: info.parentToolCallId } : {}),
+        ...(info.endedAt !== undefined ? { endedAt: info.endedAt } : {}),
+      }),
+    });
+    expect(turn2.text).toBe("Turn 2 done.");
+    expect(turn2Agents).toEqual([
+      { status: "running", parent: "call_sub" },
+      { status: "completed", parent: "call_sub", endedAt: expect.any(Number) },
+    ]);
+    await vi.waitFor(() => expect(session.closed).toBe(true));
+  });
+
+  it("clears unresolved subagent calls across turns so turn two links to its own launch", async () => {
+    let turns = 0;
+    const opencode = fakeOpencode({
+      onPrompt(message, fake) {
+        turns += 1;
+        if (turns === 1) {
+          // A subagent call in turn 1 whose completed result never names a child session.
+          fake.update({ sessionUpdate: "tool_call", toolCallId: "call_turn_1", name: "subagent", status: "pending", rawInput: {} });
+          fake.update({ sessionUpdate: "tool_call_update", toolCallId: "call_turn_1", status: "completed", content: [{ type: "content", content: { type: "text", text: "Done inline." } }] });
+          fake.respond(message.id, { stopReason: "end_turn" });
+          return;
+        }
+        fake.update({ sessionUpdate: "tool_call", toolCallId: "call_turn_2", name: "subagent", status: "pending", rawInput: {} });
+        fake.childUpdate({ type: "status", status: "running" });
+        fake.childUpdate({ type: "status", status: "completed" });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(opencode);
+    await session.runTurn({ prompt: "one" });
+    const parents: Array<string | undefined> = [];
+    await session.runTurn({ prompt: "two", onBackgroundAgentUpdate: (info) => parents.push(info.parentToolCallId) });
+    expect(parents).toEqual(["call_turn_2", "call_turn_2"]);
+    await session.close();
+  });
+
+  it("unlinks a newly named call before child_update so a concurrent second child does not inherit it", async () => {
+    const CHILD_1 = "ses_namedFirst000001";
+    const CHILD_2 = "ses_namedSecond00002";
+    const opencode = fakeOpencode({
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "tool_call", toolCallId: "call_a", name: "subagent", status: "pending", rawInput: {} });
+        fake.update({ sessionUpdate: "tool_call", toolCallId: "call_b", name: "subagent", status: "pending", rawInput: {} });
+        // call_a names CHILD_1 before either child emits child_update.
+        fake.update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_a",
+          status: "completed",
+          rawInput: { agent: "general", description: "A" },
+          content: [{ type: "content", content: { type: "text", text: `The subagent is working in the background (sessionID: ${CHILD_1}).` } }],
+        });
+        // CHILD_2 reports in before call_b completes and before CHILD_1 reports in.
+        fake.childUpdate({ childSessionId: CHILD_2, type: "status", status: "running" });
+        fake.childUpdate({
+          childSessionId: CHILD_2,
+          type: "update",
+          update: { sessionUpdate: "tool_call", toolCallId: `${CHILD_2}:r`, name: "read", status: "in_progress", rawInput: { path: "x.ts" } },
+        });
+        fake.childUpdate({ childSessionId: CHILD_1, type: "status", status: "running" });
+        fake.update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_b",
+          status: "completed",
+          rawInput: { agent: "general", description: "B" },
+          content: [{ type: "content", content: { type: "text", text: `The subagent is working in the background (sessionID: ${CHILD_2}).` } }],
+        });
+        fake.childUpdate({ childSessionId: CHILD_1, type: "status", status: "completed" });
+        fake.childUpdate({ childSessionId: CHILD_2, type: "status", status: "completed" });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(opencode);
+    const parents = new Map<string, string | undefined>();
+    await session.runTurn({
+      prompt: "two launches",
+      onToolUse: (use) => {
+        if (use.callId) parents.set(use.callId, use.parentToolCallId);
+      },
+    });
+    expect(parents.get(`${CHILD_2}:r`)).toBe("call_b");
+    await session.close();
+  });
+
+  it("reports a diagnostic on subagent_timeout after settling, even if the handler closes the session", async () => {
+    const timeoutDiagnostics: string[] = [];
+    let session: Awaited<ReturnType<typeof open>> | undefined;
+    const stalled = fakeOpencode({
+      onPrompt(message, fake) {
+        subagentCall(fake);
+        fake.update({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Partial reply." } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+        setTimeout(() => {
+          fake.update({ sessionUpdate: "tool_call", toolCallId: "call_parent_hang", name: "shell", status: "in_progress", rawInput: { command: "sleep 999" } });
+        }, 5);
+      },
+    });
+    session = await open(stalled, {
+      subagentHoldMs: 30,
+      onDiagnostic: (msg) => {
+        timeoutDiagnostics.push(msg);
+        void session?.close();
+      },
+    });
+    await expect(session.runTurn({ prompt: "delegate" })).rejects.toMatchObject({
+      name: "OpencodeTurnError",
+      code: "subagent_timeout",
+      text: "Partial reply.",
+    });
+    expect(timeoutDiagnostics).toHaveLength(1);
+    expect(timeoutDiagnostics[0]).toContain(CHILD);
+    expect(timeoutDiagnostics[0]).toContain("call_parent_hang");
+  });
 });
 
 describe("OpenCode owned sessions", () => {

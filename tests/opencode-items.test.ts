@@ -4,6 +4,7 @@ import {
   opencodeAgentStatus,
   opencodeBackgroundShell,
   opencodeChildSessionId,
+  opencodeTargetChildSessionId,
   opencodeToolName,
   opencodeToolResult,
   opencodeToolUse,
@@ -92,5 +93,16 @@ describe("child sessions", () => {
     });
     expect(opencodeChildSessionId(started)).toBe("ses_abc123");
     expect(opencodeChildSessionId(call({ toolCallId: "c", name: "subagent" }))).toBeUndefined();
+  });
+
+  it("reads only the canonical sessionID from a follow-up subagent call's input", () => {
+    expect(opencodeTargetChildSessionId(call({ toolCallId: "c", name: "subagent", rawInput: { sessionID: "ses_1" } }))).toBe("ses_1");
+    expect(opencodeTargetChildSessionId(call({ toolCallId: "c", name: "subagent", rawInput: { sessionID: " ses_2 " } }))).toBe("ses_2");
+    expect(opencodeTargetChildSessionId(call({ toolCallId: "c", name: "subagent", rawInput: {}, args: { sessionID: "ses_4" } }))).toBe("ses_4");
+    expect(opencodeTargetChildSessionId(call({ toolCallId: "c", name: "subagent", args: { sessionID: "ses_5" } }))).toBe("ses_5");
+    expect(opencodeTargetChildSessionId(call({ toolCallId: "c", name: "subagent", rawInput: { sessionId: "ses_ignored" } }))).toBeUndefined();
+    expect(opencodeTargetChildSessionId(call({ toolCallId: "c", name: "subagent", rawInput: { session_id: "ses_ignored" } }))).toBeUndefined();
+    expect(opencodeTargetChildSessionId(call({ toolCallId: "c", name: "subagent", rawInput: { sessionID: "   " } }))).toBeUndefined();
+    expect(opencodeTargetChildSessionId(call({ toolCallId: "c", name: "subagent", rawInput: { agent: "general" } }))).toBeUndefined();
   });
 });
