@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AbortError, HermesTurnError, SteerRejectedError, TimeoutError } from "../src/errors.js";
 import { createHermesSession, type CreateHermesSessionOptions } from "../src/hermes-session.js";
@@ -75,7 +76,7 @@ describe("Hermes session turns", () => {
     });
     expect(deltas).toEqual(["hello"]);
     expect(ids).toEqual([SESSION]);
-    expect(hermes.method("session/new")[0]?.params).toEqual({ cwd: "/tmp/project", mcpServers: [] });
+    expect(hermes.method("session/new")[0]?.params).toEqual({ cwd: resolve("/tmp/project"), mcpServers: [] });
     await session.close();
   });
 
@@ -204,7 +205,7 @@ describe("Hermes session opening", () => {
     });
     const continuation = vi.fn();
     const session = await open(hermes, { resumeSessionId: SESSION, onContinuation: continuation });
-    expect(hermes.method("session/load")[0]?.params).toEqual({ sessionId: SESSION, cwd: "/tmp/project", mcpServers: [] });
+    expect(hermes.method("session/load")[0]?.params).toEqual({ sessionId: SESSION, cwd: resolve("/tmp/project"), mcpServers: [] });
     const result = await session.runTurn({ prompt: "go" });
     expect(continuation).not.toHaveBeenCalled();
     expect(result.text).toBe("new");
@@ -864,7 +865,7 @@ describe("Hermes forks, ephemeral and isolated sessions", () => {
     }) as never;
     const session = await createHermesSession({ cwd: "/tmp/project", spawnFn: spawnWithPath, env: {}, executablePath: "./bin/hermes", ephemeral: true, exec: deleter().exec });
     await session.close();
-    expect(seen[0]).toBe("/tmp/project/bin/hermes");
+    expect(seen[0]).toBe(resolve("/tmp/project", "bin/hermes"));
   });
 
   it("deletes an ephemeral session on close, and refuses one that would resume", async () => {

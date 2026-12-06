@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "build": "tsup && node scripts/check-dist.mjs",
-    "test": "vitest run",
+    "test": "node scripts/check-test-paths.mjs && vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
   },

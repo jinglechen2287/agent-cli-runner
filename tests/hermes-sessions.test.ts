@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { AbortError } from "../src/errors.js";
 import { createHermesSession } from "../src/hermes-session.js";
@@ -11,7 +12,7 @@ describe("forkHermesSession", () => {
     const hermes = fakeHermes();
     const id = await forkHermesSession(SESSION, { cwd: "/tmp/project", spawnFn: hermes.spawnFn, env: {}, profile: "work" });
     expect(id).toBe(FORK);
-    expect(hermes.method("session/fork")[0]?.params).toEqual({ sessionId: SESSION, cwd: "/tmp/project", mcpServers: [] });
+    expect(hermes.method("session/fork")[0]?.params).toEqual({ sessionId: SESSION, cwd: resolve("/tmp/project"), mcpServers: [] });
     expect(hermes.child.kill).toHaveBeenCalled();
   });
 
