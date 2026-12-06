@@ -50,6 +50,7 @@ export interface FakeOpencode {
   respond(id: RpcMessage["id"], result: unknown): void;
   fail(id: RpcMessage["id"], error: { code: number; message: string }): void;
   ask(id: number | string, method: string, params: Record<string, unknown>): void;
+  notify(method: string, params: Record<string, unknown>): void;
   method(name: string): RpcMessage[];
   exit(): void;
   spawnFn: never;
@@ -101,6 +102,9 @@ export function fakeOpencode(options: FakeOpencodeOptions = {}): FakeOpencode {
     },
     ask(id, method, params) {
       send(child, { jsonrpc: "2.0", id, method, params });
+    },
+    notify(method, params) {
+      send(child, { jsonrpc: "2.0", method, params });
     },
     method(name) {
       return opencode.requests.filter((message) => message.method === name);

@@ -1121,7 +1121,7 @@ declare const OPENCODE_INTERRUPT_GRACE_MS = 15000;
 /** How long a turn held for subagents waits, after the last of them finished
  * and the parent went quiet, before deciding the parent's reply is over. */
 declare const OPENCODE_REPLY_QUIET_MS = 3000;
-/** The longest a turn waits for subagents after its prompt answered. */
+/** How long a held turn waits with no subagent or parent activity before timing out. */
 declare const OPENCODE_SUBAGENT_HOLD_MS: number;
 /** An MCP server for the session. OpenCode takes stdio and http servers. */
 type OpencodeMcpServer = AcpMcpServer;

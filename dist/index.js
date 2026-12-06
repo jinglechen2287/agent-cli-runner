@@ -5398,6 +5398,11 @@ async function openSession2(context) {
     if (run) finish(run, { error: reason });
     await close();
   }
+  const holdTimeoutMessage = (ms) => {
+    const minutes = ms / 6e4;
+    const wait = Number.isInteger(minutes) && minutes >= 1 ? `${minutes} minute${minutes === 1 ? "" : "s"}` : `${ms}ms`;
+    return `OpenCode stopped waiting for its subagents after ${wait} with no activity`;
+  };
   const endHeld = (target) => {
     if (target.done.settled) return;
     flush(target);
@@ -5405,15 +5410,36 @@ async function openSession2(context) {
     finish(target, { result: result(target) });
     void close();
   };
-  const armQuiet = (target) => {
-    if (!target.holding || activeChildren()) return;
-    if (quietTimer) clearTimeout(quietTimer);
+  const timeoutHold = (target) => {
+    if (target.done.settled) return;
+    flush(target);
+    interruptChildren();
+    finish(target, {
+      error: withText(
+        new OpencodeTurnError(holdTimeoutMessage(subagentHoldMs), { code: "subagent_timeout" }),
+        target.lastMessage
+      )
+    });
+    void close();
+  };
+  const syncHoldTimer = (target) => {
+    if (run !== target || target.done.settled || !target.holding) return;
+    clearTimers();
+    if (target.permissionCancels.size > 0) return;
+    if (activeChildren() || target.openTools.size > 0) {
+      holdTimer = setTimeout(() => {
+        holdTimer = void 0;
+        if (run === target) timeoutHold(target);
+      }, subagentHoldMs);
+      holdTimer.unref?.();
+      return;
+    }
     const wait = target.replyStarted ? replyQuietMs : FIRST_REPLY_MS;
     quietTimer = setTimeout(() => {
       quietTimer = void 0;
       if (run !== target || target.done.settled) return;
-      if (target.openTools.size > 0 || activeChildren()) {
-        armQuiet(target);
+      if (target.permissionCancels.size > 0 || target.openTools.size > 0 || activeChildren()) {
+        syncHoldTimer(target);
         return;
       }
       endHeld(target);
@@ -5422,11 +5448,7 @@ async function openSession2(context) {
   };
   const hold = (target) => {
     target.holding = true;
-    holdTimer = setTimeout(() => {
-      holdTimer = void 0;
-      if (run === target) endHeld(target);
-    }, subagentHoldMs);
-    holdTimer.unref?.();
+    syncHoldTimer(target);
   };
   const withText = (error, text3) => {
     if (!(error instanceof OpencodeTurnError)) {
@@ -5568,6 +5590,7 @@ async function openSession2(context) {
     if (target.toolResults.has(id)) toolCalls.delete(id);
   };
   const OUTPUT = /* @__PURE__ */ new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]);
+  const CHILD_ACTIVITY = /* @__PURE__ */ new Set([...OUTPUT, "compaction_update", "compaction_summary_chunk", "usage_update"]);
   const strayOutput = () => {
     if (quietUntilPrompt || closed) return;
     void closeWith(new OpencodeTurnError("OpenCode sent output with no turn open", { code: "unexpected_output" }));
@@ -5605,6 +5628,7 @@ async function openSession2(context) {
         target2.usage = lastUsage;
         const usage = lastUsage;
         safeCallback(() => target2.callbacks.onUsage?.(usage));
+        if (run === target2) syncHoldTimer(target2);
         return;
       }
       case "compaction_update": {
@@ -5612,9 +5636,12 @@ async function openSession2(context) {
         if (!target2) return;
         const id = typeof update.compactionId === "string" ? update.compactionId : "";
         const trigger = target2.kind === "compact" ? "manual" : "auto";
+        let recognized = false;
         if (update.status === "in_progress") {
+          recognized = true;
           safeCallback(() => target2.callbacks.onCompactionStart?.({ trigger }));
         } else if ((update.status === "completed" || update.status === "failed") && !target2.compactions.has(id)) {
+          recognized = true;
           target2.compactions.add(id);
           if (update.status === "completed") {
             safeCallback(() => target2.callbacks.onCompaction?.({ trigger }));
@@ -5624,6 +5651,12 @@ async function openSession2(context) {
             safeCallback(() => target2.callbacks.onCompactionFailed?.({ trigger, ...reason ? { error: reason } : {} }));
           }
         }
+        if (recognized && run === target2) syncHoldTimer(target2);
+        return;
+      }
+      case "compaction_summary_chunk": {
+        const target2 = run;
+        if (target2 && target2.holding) syncHoldTimer(target2);
         return;
       }
       default:
@@ -5661,32 +5694,45 @@ async function openSession2(context) {
       default:
         break;
     }
-    if (run === target) armQuiet(target);
+    if (run === target) syncHoldTimer(target);
   };
   function handleChildUpdate(params) {
     const target = run;
     if (!target) return;
+    const isNewChild = typeof params.childSessionId === "string" && !children.has(params.childSessionId);
     const child = childFor(params);
     if (!child) return;
     if (params.type === "status" && typeof params.status === "string") {
       const status2 = opencodeAgentStatus(params.status);
-      if (!status2 || status2 === child.info.status) return;
+      if (!status2 || status2 === child.info.status) {
+        if (isNewChild && status2 && run === target) syncHoldTimer(target);
+        return;
+      }
       const now = Date.now();
       const ended = status2 === "completed" || status2 === "failed" || status2 === "interrupted";
       child.info = { ...child.info, status: status2, updatedAt: now, ...ended ? { endedAt: now } : {} };
       emitChild(child);
       if (ended) {
         target.replyStarted = false;
-        armQuiet(target);
       }
+      if (run === target) syncHoldTimer(target);
       return;
     }
     const update = isRecord(params.update) ? params.update : void 0;
     const kind = typeof update?.sessionUpdate === "string" ? update.sessionUpdate : "";
-    if (update && (kind === "tool_call" || kind === "tool_call_update")) handleTool(target, update, child);
+    if (!update || !CHILD_ACTIVITY.has(kind)) return;
+    if (kind === "tool_call" || kind === "tool_call_update") handleTool(target, update, child);
+    if (run === target) syncHoldTimer(target);
   }
   client.onNotification((method, params) => {
     if (!isRecord(params)) return;
+    if (method === "$/cancel_request") {
+      const requestId = params.requestId;
+      if (typeof requestId === "number" || typeof requestId === "string") {
+        run?.permissionCancels.get(requestId)?.abort();
+      }
+      return;
+    }
     if (method === CHILD_UPDATE) {
       if (params.rootSessionId === sessionId) handleChildUpdate(params);
       return;
@@ -5718,13 +5764,28 @@ async function openSession2(context) {
     const child = childId ? children.get(childId) : void 0;
     const use = opencodeToolUse(merged);
     const parentToolCallId = child?.info.parentToolCallId;
-    const response = await askAcpPermission({
-      kind: "approval",
-      toolCall: parentToolCallId ? { ...use, parentToolCallId } : use,
-      choices,
-      ...target.callbacks.onPermissionRequest ? { callback: target.callbacks.onPermissionRequest } : {},
-      ended: target.ended.signal
-    });
+    const requestAbort = new AbortController();
+    const abortOnEnd = () => requestAbort.abort();
+    if (target.ended.signal.aborted) requestAbort.abort();
+    else target.ended.signal.addEventListener("abort", abortOnEnd, { once: true });
+    target.permissionCancels.set(request.id, requestAbort);
+    syncHoldTimer(target);
+    let response;
+    try {
+      response = await askAcpPermission({
+        kind: "approval",
+        toolCall: parentToolCallId ? { ...use, parentToolCallId } : use,
+        choices,
+        ...target.callbacks.onPermissionRequest ? { callback: target.callbacks.onPermissionRequest } : {},
+        ended: requestAbort.signal
+      });
+    } finally {
+      target.ended.signal.removeEventListener("abort", abortOnEnd);
+      if (target.permissionCancels.get(request.id) === requestAbort) {
+        target.permissionCancels.delete(request.id);
+      }
+      syncHoldTimer(target);
+    }
     const outcome = isRecord(response) && isRecord(response.outcome) ? response.outcome : {};
     const chosen = choices.find((choice) => choice.optionId === outcome.optionId);
     if (chosen?.kind?.startsWith("reject")) target.rejectedPermission = true;
@@ -5856,6 +5917,7 @@ async function openSession2(context) {
     openTools: /* @__PURE__ */ new Set(),
     holding: false,
     replyStarted: false,
+    permissionCancels: /* @__PURE__ */ new Map(),
     cancelRequested: false,
     rejectedPermission: false,
     backgroundShell: false,

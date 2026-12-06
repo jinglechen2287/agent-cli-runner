@@ -72,7 +72,7 @@ export const OPENCODE_INTERRUPT_GRACE_MS = 15_000;
 /** How long a turn held for subagents waits, after the last of them finished
  * and the parent went quiet, before deciding the parent's reply is over. */
 export const OPENCODE_REPLY_QUIET_MS = 3_000;
-/** The longest a turn waits for subagents after its prompt answered. */
+/** How long a held turn waits with no subagent or parent activity before timing out. */
 export const OPENCODE_SUBAGENT_HOLD_MS = 10 * 60_000;
 /** How long a held turn waits, after its last subagent finished, for the
  * parent's reply to start (still within the hold). */
@@ -374,6 +374,8 @@ interface Run {
   holding: boolean;
   /** While holding: the parent has replied since a subagent last finished. */
   replyStarted: boolean;
+  /** Permission requests currently awaiting the host's answer during this turn, keyed by RPC request id so `$/cancel_request` can withdraw one. */
+  permissionCancels: Map<number | string, AbortController>;
   /** OpenCode reported the compaction this run asked for as failed. */
   compactionFailed?: string;
   cancelRequested: boolean;
@@ -629,30 +631,56 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     await close();
   }
 
-  /** End a turn that held for subagents. OpenCode marks no end to the reply
-   * it sends once they finish, so the process is retired: the next turn
-   * resumes the session from disk, and a late reply can't reach it. */
+  const holdTimeoutMessage = (ms: number): string => {
+    const minutes = ms / 60_000;
+    const wait = Number.isInteger(minutes) && minutes >= 1
+      ? `${minutes} minute${minutes === 1 ? "" : "s"}`
+      : `${ms}ms`;
+    return `OpenCode stopped waiting for its subagents after ${wait} with no activity`;
+  };
+
+  /** End a turn that held for subagents once they and the parent's reply finished. OpenCode marks no end to the reply it sends once they finish, so the process is retired: the next turn resumes the session from disk, and a late reply can't reach it. */
   const endHeld = (target: Run): void => {
     if (target.done.settled) return;
     flush(target);
-    // Subagents still running when the hold runs out stop with the process.
     interruptChildren();
     finish(target, { result: result(target) });
     void close();
   };
 
-  const armQuiet = (target: Run): void => {
-    if (!target.holding || activeChildren()) return;
-    if (quietTimer) clearTimeout(quietTimer);
-    // Until the parent's reply starts, give it time to start; then a gap
-    // of replyQuietMs ends it. The hold caps both.
+  /** Fail a held turn whose subagents or post-subagent tools went silent for `subagentHoldMs`, rather than resolving silently with stale pre-subagent text. */
+  const timeoutHold = (target: Run): void => {
+    if (target.done.settled) return;
+    flush(target);
+    interruptChildren();
+    finish(target, {
+      error: withText(
+        new OpencodeTurnError(holdTimeoutMessage(subagentHoldMs), { code: "subagent_timeout" }),
+        target.lastMessage,
+      ),
+    });
+    void close();
+  };
+
+  /** Single timer decision for a held turn: approvals suspend automatic completion, active children or open parent tools use the inactivity deadline, and once both finish the first-reply and reply-quiet windows settle the turn. */
+  const syncHoldTimer = (target: Run): void => {
+    if (run !== target || target.done.settled || !target.holding) return;
+    clearTimers();
+    if (target.permissionCancels.size > 0) return;
+    if (activeChildren() || target.openTools.size > 0) {
+      holdTimer = setTimeout(() => {
+        holdTimer = undefined;
+        if (run === target) timeoutHold(target);
+      }, subagentHoldMs);
+      holdTimer.unref?.();
+      return;
+    }
     const wait = target.replyStarted ? replyQuietMs : FIRST_REPLY_MS;
     quietTimer = setTimeout(() => {
       quietTimer = undefined;
       if (run !== target || target.done.settled) return;
-      // A tool the reply started, or a subagent it launched, still holds it.
-      if (target.openTools.size > 0 || activeChildren()) {
-        armQuiet(target);
+      if (target.permissionCancels.size > 0 || target.openTools.size > 0 || activeChildren()) {
+        syncHoldTimer(target);
         return;
       }
       endHeld(target);
@@ -662,11 +690,7 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
 
   const hold = (target: Run): void => {
     target.holding = true;
-    holdTimer = setTimeout(() => {
-      holdTimer = undefined;
-      if (run === target) endHeld(target);
-    }, subagentHoldMs);
-    holdTimer.unref?.();
+    syncHoldTimer(target);
   };
 
   /** `error` as an OpencodeTurnError carrying the turn's last prose. */
@@ -830,6 +854,7 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
   };
 
   const OUTPUT = new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]);
+  const CHILD_ACTIVITY = new Set([...OUTPUT, "compaction_update", "compaction_summary_chunk", "usage_update"]);
 
   const strayOutput = (): void => {
     if (quietUntilPrompt || closed) return;
@@ -872,6 +897,7 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
         target.usage = lastUsage;
         const usage = lastUsage;
         safeCallback(() => target.callbacks.onUsage?.(usage));
+        if (run === target) syncHoldTimer(target);
         return;
       }
       case "compaction_update": {
@@ -879,9 +905,12 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
         if (!target) return;
         const id = typeof update.compactionId === "string" ? update.compactionId : "";
         const trigger = target.kind === "compact" ? "manual" : "auto";
+        let recognized = false;
         if (update.status === "in_progress") {
+          recognized = true;
           safeCallback(() => target.callbacks.onCompactionStart?.({ trigger }));
         } else if ((update.status === "completed" || update.status === "failed") && !target.compactions.has(id)) {
+          recognized = true;
           target.compactions.add(id);
           if (update.status === "completed") {
             safeCallback(() => target.callbacks.onCompaction?.({ trigger }));
@@ -891,6 +920,12 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
             safeCallback(() => target.callbacks.onCompactionFailed?.({ trigger, ...(reason ? { error: reason } : {}) }));
           }
         }
+        if (recognized && run === target) syncHoldTimer(target);
+        return;
+      }
+      case "compaction_summary_chunk": {
+        const target = run;
+        if (target && target.holding) syncHoldTimer(target);
         return;
       }
       default:
@@ -928,7 +963,7 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
       default:
         break;
     }
-    if (run === target) armQuiet(target);
+    if (run === target) syncHoldTimer(target);
   };
 
   function handleChildUpdate(params: Record<string, unknown>): void {
@@ -937,11 +972,15 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     // turns is one OpenCode already finished, or one whose parent's own reply
     // will show up as output.
     if (!target) return;
+    const isNewChild = typeof params.childSessionId === "string" && !children.has(params.childSessionId);
     const child = childFor(params);
     if (!child) return;
     if (params.type === "status" && typeof params.status === "string") {
       const status = opencodeAgentStatus(params.status);
-      if (!status || status === child.info.status) return;
+      if (!status || status === child.info.status) {
+        if (isNewChild && status && run === target) syncHoldTimer(target);
+        return;
+      }
       const now = Date.now();
       const ended = status === "completed" || status === "failed" || status === "interrupted";
       child.info = { ...child.info, status, updatedAt: now, ...(ended ? { endedAt: now } : {}) };
@@ -949,17 +988,26 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
       if (ended) {
         // OpenCode wakes the parent when a subagent ends: wait for that reply.
         target.replyStarted = false;
-        armQuiet(target);
       }
+      if (run === target) syncHoldTimer(target);
       return;
     }
     const update = isRecord(params.update) ? params.update : undefined;
     const kind = typeof update?.sessionUpdate === "string" ? update.sessionUpdate : "";
-    if (update && (kind === "tool_call" || kind === "tool_call_update")) handleTool(target, update, child);
+    if (!update || !CHILD_ACTIVITY.has(kind)) return;
+    if (kind === "tool_call" || kind === "tool_call_update") handleTool(target, update, child);
+    if (run === target) syncHoldTimer(target);
   }
 
   client.onNotification((method, params) => {
     if (!isRecord(params)) return;
+    if (method === "$/cancel_request") {
+      const requestId = params.requestId;
+      if (typeof requestId === "number" || typeof requestId === "string") {
+        run?.permissionCancels.get(requestId)?.abort();
+      }
+      return;
+    }
     if (method === CHILD_UPDATE) {
       if (params.rootSessionId === sessionId) handleChildUpdate(params);
       return;
@@ -995,13 +1043,28 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     const child = childId ? children.get(childId) : undefined;
     const use = opencodeToolUse(merged);
     const parentToolCallId = child?.info.parentToolCallId;
-    const response = await askAcpPermission({
-      kind: "approval",
-      toolCall: parentToolCallId ? { ...use, parentToolCallId } : use,
-      choices,
-      ...(target.callbacks.onPermissionRequest ? { callback: target.callbacks.onPermissionRequest } : {}),
-      ended: target.ended.signal,
-    });
+    const requestAbort = new AbortController();
+    const abortOnEnd = () => requestAbort.abort();
+    if (target.ended.signal.aborted) requestAbort.abort();
+    else target.ended.signal.addEventListener("abort", abortOnEnd, { once: true });
+    target.permissionCancels.set(request.id, requestAbort);
+    syncHoldTimer(target);
+    let response: unknown;
+    try {
+      response = await askAcpPermission({
+        kind: "approval",
+        toolCall: parentToolCallId ? { ...use, parentToolCallId } : use,
+        choices,
+        ...(target.callbacks.onPermissionRequest ? { callback: target.callbacks.onPermissionRequest } : {}),
+        ended: requestAbort.signal,
+      });
+    } finally {
+      target.ended.signal.removeEventListener("abort", abortOnEnd);
+      if (target.permissionCancels.get(request.id) === requestAbort) {
+        target.permissionCancels.delete(request.id);
+      }
+      syncHoldTimer(target);
+    }
     const outcome = isRecord(response) && isRecord(response.outcome) ? response.outcome : {};
     const chosen = choices.find((choice) => choice.optionId === outcome.optionId);
     if (chosen?.kind?.startsWith("reject")) target.rejectedPermission = true;
@@ -1177,6 +1240,7 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     openTools: new Set(),
     holding: false,
     replyStarted: false,
+    permissionCancels: new Map(),
     cancelRequested: false,
     rejectedPermission: false,
     backgroundShell: false,
