@@ -23,6 +23,7 @@ import {
   type ConfigOption,
 } from "./acp-config.js";
 import {
+  acpChunkText,
   acpFinalUsage,
   acpPlanToolUse,
   acpUsage,
@@ -964,14 +965,19 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     if (target.holding) target.replyStarted = true;
     switch (kind) {
       case "agent_message_chunk": {
-        const content = isRecord(update.content) ? update.content : undefined;
-        const text = typeof content?.text === "string" ? content.text : "";
+        const text = acpChunkText(update);
         if (!text) break;
         const messageId = typeof update.messageId === "string" ? update.messageId : undefined;
         if (messageId && target.bufferMessageId && messageId !== target.bufferMessageId) flush(target);
         if (messageId) target.bufferMessageId = messageId;
         target.buffer += text;
         safeCallback(() => target.callbacks.onAssistantTextDelta?.(text));
+        break;
+      }
+      case "agent_thought_chunk": {
+        const text = acpChunkText(update);
+        if (!text) break;
+        safeCallback(() => target.callbacks.onThinkingDelta?.(text));
         break;
       }
       case "tool_call":

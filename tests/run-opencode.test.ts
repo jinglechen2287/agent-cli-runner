@@ -28,4 +28,21 @@ describe("runOpencode", () => {
       .rejects.toBeInstanceOf(AbortError);
     expect(opencode.requests).toHaveLength(0);
   });
+
+  it("forwards onThinkingDelta to the session turn", async () => {
+    const opencode = fakeOpencode({
+      onPrompt: (message, fake) => {
+        fake.update({ sessionUpdate: "agent_thought_chunk", messageId: "m1:reasoning", content: { type: "text", text: "hmm" } });
+        answer("hello")(message, fake);
+      },
+    });
+    const thinking: string[] = [];
+    await runOpencode({
+      prompt: "Say hello",
+      cwd: "/tmp/project",
+      spawnFn: opencode.spawnFn,
+      onThinkingDelta: (delta) => thinking.push(delta),
+    });
+    expect(thinking).toEqual(["hmm"]);
+  });
 });

@@ -478,6 +478,9 @@ function createClaudeTurnTranslator(callbacks, options = {}) {
     if (delta?.type === "text_delta" && typeof delta.text === "string" && delta.text) {
       const text3 = delta.text;
       safeCallback(() => callbacks.onAssistantTextDelta?.(text3));
+    } else if (delta?.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
+      const thinking = delta.thinking;
+      safeCallback(() => callbacks.onThinkingDelta?.(thinking));
     }
   };
   const handleCompactBoundary = (parsed) => {
@@ -2517,6 +2520,10 @@ async function discoverAcpModels(client, sessionId, configOptions, options) {
 function text2(value) {
   return typeof value === "string" ? value : void 0;
 }
+function acpChunkText(update) {
+  const content = isRecord(update.content) ? update.content : void 0;
+  return typeof content?.text === "string" ? content.text : "";
+}
 function mergeAcpToolCall(previous, update) {
   const toolCallId = text2(update.toolCallId) ?? previous?.toolCallId;
   if (!toolCallId) return void 0;
@@ -4230,8 +4237,7 @@ ${prompt}` : prompt
     }
     switch (kind) {
       case "agent_message_chunk": {
-        const content = isRecord(update.content) ? update.content : void 0;
-        const text3 = typeof content?.text === "string" ? content.text : "";
+        const text3 = acpChunkText(update);
         if (!target || !text3) return;
         target.buffer += text3;
         target.outputChars += text3.length;
@@ -4247,10 +4253,13 @@ ${prompt}` : prompt
         safeCallback(() => target.callbacks.onAssistantTextDelta?.(delta));
         return;
       }
-      case "agent_thought_chunk":
+      case "agent_thought_chunk": {
         if (target) target.freshReply = false;
         if (target?.buffer.trim()) flush(target);
+        const text3 = acpChunkText(update);
+        if (target && run === target && text3) safeCallback(() => target.callbacks.onThinkingDelta?.(text3));
         return;
+      }
       case "tool_call":
       case "tool_call_update":
         handleToolUpdate(target, update);
@@ -4637,6 +4646,7 @@ async function runAgy(opts) {
     onSessionId,
     onAssistantText,
     onAssistantTextDelta,
+    onThinkingDelta,
     onToolUse,
     onToolResult,
     onBackgroundAgentUpdate,
@@ -4663,6 +4673,7 @@ async function runAgy(opts) {
         onSessionId,
         onAssistantText,
         onAssistantTextDelta,
+        onThinkingDelta,
         onToolUse,
         onToolResult,
         onBackgroundAgentUpdate,
@@ -5698,14 +5709,19 @@ async function openSession2(context) {
     if (target.holding) target.replyStarted = true;
     switch (kind) {
       case "agent_message_chunk": {
-        const content = isRecord(update.content) ? update.content : void 0;
-        const text3 = typeof content?.text === "string" ? content.text : "";
+        const text3 = acpChunkText(update);
         if (!text3) break;
         const messageId = typeof update.messageId === "string" ? update.messageId : void 0;
         if (messageId && target.bufferMessageId && messageId !== target.bufferMessageId) flush(target);
         if (messageId) target.bufferMessageId = messageId;
         target.buffer += text3;
         safeCallback(() => target.callbacks.onAssistantTextDelta?.(text3));
+        break;
+      }
+      case "agent_thought_chunk": {
+        const text3 = acpChunkText(update);
+        if (!text3) break;
+        safeCallback(() => target.callbacks.onThinkingDelta?.(text3));
         break;
       }
       case "tool_call":
@@ -6103,6 +6119,7 @@ async function runOpencode(opts) {
     onSessionId,
     onAssistantText,
     onAssistantTextDelta,
+    onThinkingDelta,
     onToolUse,
     onToolResult,
     onBackgroundAgentUpdate,
@@ -6131,6 +6148,7 @@ async function runOpencode(opts) {
         onSessionId,
         onAssistantText,
         onAssistantTextDelta,
+        onThinkingDelta,
         onToolUse,
         onToolResult,
         onBackgroundAgentUpdate,
@@ -7015,7 +7033,7 @@ async function openSession3(context) {
     }
     if (target.toolResults.has(id)) toolCalls.delete(id);
   };
-  const OUTPUT = /* @__PURE__ */ new Set(["agent_message_chunk", "tool_call", "tool_call_update", "plan"]);
+  const OUTPUT = /* @__PURE__ */ new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]);
   const handleUpdate = (update) => {
     const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
     switch (kind) {
@@ -7042,8 +7060,7 @@ async function openSession3(context) {
     if (!target || quietUntilPrompt && target.kind !== "continuation") return;
     switch (kind) {
       case "agent_message_chunk": {
-        const content = isRecord(update.content) ? update.content : void 0;
-        const text3 = typeof content?.text === "string" ? content.text : "";
+        const text3 = acpChunkText(update);
         if (!text3) break;
         target.said += text3;
         const messageId = typeof update.messageId === "string" ? update.messageId : target.slash ? "slash" : void 0;
@@ -7052,6 +7069,12 @@ async function openSession3(context) {
         target.bufferMessageId = messageId;
         target.buffer += text3;
         safeCallback(() => target.callbacks.onAssistantTextDelta?.(text3));
+        break;
+      }
+      case "agent_thought_chunk": {
+        const text3 = acpChunkText(update);
+        if (!text3) break;
+        safeCallback(() => target.callbacks.onThinkingDelta?.(text3));
         break;
       }
       case "tool_call":
@@ -7523,6 +7546,7 @@ async function runHermes(opts) {
     onSessionId,
     onAssistantText,
     onAssistantTextDelta,
+    onThinkingDelta,
     onToolUse,
     onToolResult,
     onBackgroundAgentUpdate,
@@ -7568,6 +7592,7 @@ async function runHermes(opts) {
         onSessionId,
         onAssistantText,
         onAssistantTextDelta,
+        onThinkingDelta,
         onToolUse,
         onToolResult,
         onBackgroundAgentUpdate,
@@ -7939,6 +7964,12 @@ async function runCodexAppServerTurn(opts, {
       if (!turnScoped(params)) return;
       const chunk = typeof params.delta === "string" ? params.delta : "";
       if (chunk) safeCallback(() => opts.onAssistantTextDelta?.(chunk));
+      return;
+    }
+    if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
+      if (!turnScoped(params)) return;
+      const chunk = typeof params.delta === "string" ? params.delta : "";
+      if (chunk) safeCallback(() => opts.onThinkingDelta?.(chunk));
       return;
     }
     if (method === "rawResponseItem/completed") {

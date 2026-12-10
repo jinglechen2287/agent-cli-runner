@@ -131,7 +131,7 @@ interface ClaudeModelUsage {
  * tool's streamed input JSON. */
 interface ClaudeStreamEvent {
   type?: string;
-  delta?: { type?: string; text?: string };
+  delta?: { type?: string; text?: string; thinking?: string };
 }
 
 interface StreamLine {
@@ -520,6 +520,9 @@ export function createClaudeTurnTranslator(
     if (delta?.type === "text_delta" && typeof delta.text === "string" && delta.text) {
       const text = delta.text;
       safeCallback(() => callbacks.onAssistantTextDelta?.(text));
+    } else if (delta?.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
+      const thinking = delta.thinking;
+      safeCallback(() => callbacks.onThinkingDelta?.(thinking));
     }
   };
 

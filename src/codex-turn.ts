@@ -482,6 +482,12 @@ export async function runCodexAppServerTurn(
       if (chunk) safeCallback(() => opts.onAssistantTextDelta?.(chunk));
       return;
     }
+    if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
+      if (!turnScoped(params)) return;
+      const chunk = typeof params.delta === "string" ? params.delta : "";
+      if (chunk) safeCallback(() => opts.onThinkingDelta?.(chunk));
+      return;
+    }
     if (method === "rawResponseItem/completed") {
       if (!turnScoped(params)) return;
       const item = record(params.item);

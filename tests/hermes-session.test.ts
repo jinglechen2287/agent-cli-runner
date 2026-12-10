@@ -117,6 +117,33 @@ describe("Hermes session turns", () => {
     await session.close();
   });
 
+  it("streams agent_thought_chunk to onThinkingDelta without splitting or polluting reply prose", async () => {
+    const hermes = fakeHermes({
+      onPrompt: (message, fake) => {
+        fake.update({ content: { text: "Let me check...", type: "text" }, messageId: "m1", sessionUpdate: "agent_thought_chunk" });
+        fake.update({ content: { text: "Hello ", type: "text" }, messageId: "m1", sessionUpdate: "agent_message_chunk" });
+        fake.update({ content: { text: "still checking", type: "text" }, messageId: "m1", sessionUpdate: "agent_thought_chunk" });
+        fake.update({ content: { text: "world", type: "text" }, messageId: "m1", sessionUpdate: "agent_message_chunk" });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(hermes);
+    const thinking: string[] = [];
+    const texts: string[] = [];
+    const deltas: string[] = [];
+    const result = await session.runTurn({
+      prompt: "hi",
+      onThinkingDelta: (delta) => thinking.push(delta),
+      onAssistantTextDelta: (delta) => deltas.push(delta),
+      onAssistantText: (text) => texts.push(text),
+    });
+    expect(thinking).toEqual(["Let me check...", "still checking"]);
+    expect(deltas).toEqual(["Hello ", "world"]);
+    expect(texts).toEqual(["Hello world"]);
+    expect(result.text).toBe("Hello world");
+    await session.close();
+  });
+
   it("reports tools in the shared vocabulary, mapping MCP servers back to their names", async () => {
     const hermes = fakeHermes({
       onPrompt: (message, fake) => {
@@ -197,6 +224,7 @@ describe("Hermes session opening", () => {
     const hermes = fakeHermes({
       onRequest: (message, fake) => {
         if (message.method !== "session/load") return false;
+        fake.update({ content: { text: "old thought", type: "text" }, messageId: "old", sessionUpdate: "agent_thought_chunk" });
         fake.update({ content: { text: "old reply", type: "text" }, messageId: "old", sessionUpdate: "agent_message_chunk" });
         fake.respond(message.id, { configOptions: [] });
         return true;
@@ -677,6 +705,23 @@ describe("Hermes continuations", () => {
     expect((await turn).text).toBe("turn reply");
     expect(texts).toEqual(["The build finished."]);
     expect(ends).toEqual([{ result: { text: "The build finished.", exitCode: 0, sessionId: SESSION } }]);
+    await session.close();
+  });
+
+  it("hands an inter-turn agent_thought_chunk to onContinuation and streams it to onThinkingDelta", async () => {
+    const hermes = fakeHermes({ onPrompt: answer("turn reply") });
+    const thinking: string[] = [];
+    const ends: unknown[] = [];
+    const session = await open(hermes, {
+      replyQuietMs: 15,
+      onContinuation: () => ({
+        onThinkingDelta: (delta) => thinking.push(delta),
+        onEnd: (outcome) => ends.push(outcome),
+      }),
+    });
+    hermes.update({ content: { text: "checking background task", type: "text" }, messageId: "bg", sessionUpdate: "agent_thought_chunk" });
+    await vi.waitFor(() => expect(ends).toHaveLength(1));
+    expect(thinking).toEqual(["checking background task"]);
     await session.close();
   });
 

@@ -22,6 +22,24 @@ describe("runAgy", () => {
     expect(agy.child.kill).toHaveBeenCalled();
   });
 
+  it("forwards onThinkingDelta to the session turn", async () => {
+    const agy = fakeAgy({
+      onPrompt: (message, fake) => {
+        fake.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
+        answer("done")(message, fake);
+      },
+    });
+    const thinking: string[] = [];
+    await runAgy({
+      prompt: "do it",
+      cwd: "/tmp/project",
+      spawnFn: agy.spawnFn,
+      stepReader: null,
+      onThinkingDelta: (delta) => thinking.push(delta),
+    });
+    expect(thinking).toEqual(["thinking"]);
+  });
+
   it("rejects with MissingCliError when agy is not installed", async () => {
     const enoent = Object.assign(new Error("spawn agy ENOENT"), { code: "ENOENT" });
     const error = await runAgy({

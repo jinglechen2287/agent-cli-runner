@@ -16,6 +16,7 @@ import {
   type AcpMcpServer,
   type ConfigOption,
 } from "./acp-config.js";
+import { acpChunkText } from "./acp-items.js";
 import {
   ACP_CANCELLED,
   acpRejected,
@@ -1436,8 +1437,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
 
     switch (kind) {
       case "agent_message_chunk": {
-        const content = isRecord(update.content) ? update.content : undefined;
-        const text = typeof content?.text === "string" ? content.text : "";
+        const text = acpChunkText(update);
         if (!target || !text) return;
         target.buffer += text;
         target.outputChars += text.length;
@@ -1453,10 +1453,13 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         safeCallback(() => target.callbacks.onAssistantTextDelta?.(delta));
         return;
       }
-      case "agent_thought_chunk":
+      case "agent_thought_chunk": {
         if (target) target.freshReply = false;
         if (target?.buffer.trim()) flush(target);
+        const text = acpChunkText(update);
+        if (target && run === target && text) safeCallback(() => target.callbacks.onThinkingDelta?.(text));
         return;
+      }
       case "tool_call":
       case "tool_call_update":
         handleToolUpdate(target, update);

@@ -41,4 +41,22 @@ describe("runHermes", () => {
     });
     expect(asked).toEqual(["Bash"]);
   });
+
+  it("forwards onThinkingDelta to the session turn", async () => {
+    const hermes = fakeHermes({
+      onPrompt: (message, fake) => {
+        fake.update({ content: { text: "pondering", type: "text" }, messageId: "m1", sessionUpdate: "agent_thought_chunk" });
+        answer("hi")(message, fake);
+      },
+    });
+    const thinking: string[] = [];
+    await runHermes({
+      prompt: "hello",
+      cwd: "/tmp/project",
+      spawnFn: hermes.spawnFn,
+      env: {},
+      onThinkingDelta: (delta) => thinking.push(delta),
+    });
+    expect(thinking).toEqual(["pondering"]);
+  });
 });

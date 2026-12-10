@@ -89,14 +89,17 @@ describe("OpenCode session turns", () => {
     });
     const session = await open(opencode);
     const texts: string[] = [];
+    const thinking: string[] = [];
     const uses: unknown[] = [];
     const results: unknown[] = [];
     const result = await session.runTurn({
       prompt: "ls",
       onAssistantText: (text) => texts.push(text),
+      onThinkingDelta: (delta) => thinking.push(delta),
       onToolUse: (use) => uses.push(use),
       onToolResult: (info) => results.push(info),
     });
+    expect(thinking).toEqual(["hmm"]);
     expect(texts).toEqual(["Let me look.", "Found ", "a.txt"]);
     expect(result.text).toBe("a.txt");
     // A pending update's arguments are never complete: the use waits for the call to start.
@@ -784,8 +787,10 @@ describe("OpenCode subagents", () => {
       },
     });
     const session = await open(opencode, { subagentHoldMs: 55, replyQuietMs: 15 });
-    const result = await session.runTurn({ prompt: "delegate" });
+    const thinking: string[] = [];
+    const result = await session.runTurn({ prompt: "delegate", onThinkingDelta: (delta) => thinking.push(delta) });
     expect(result.text).toBe("All done.");
+    expect(thinking).toEqual([]);
     await vi.waitFor(() => expect(session.closed).toBe(true));
   });
 

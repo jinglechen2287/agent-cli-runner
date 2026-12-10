@@ -16,7 +16,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { acpMcpServers, findOption, imageBlock, parseConfigOptions, type AcpMcpServer, type ConfigOption } from "./acp-config.js";
-import { acpPlanToolUse, acpUsage, isTerminalToolStatus, mergeAcpToolCall, permissionOptions, type AcpToolCall } from "./acp-items.js";
+import { acpChunkText, acpPlanToolUse, acpUsage, isTerminalToolStatus, mergeAcpToolCall, permissionOptions, type AcpToolCall } from "./acp-items.js";
 import {
   ACP_CANCELLED,
   acpRejected,
@@ -655,7 +655,7 @@ async function openSession(context: OpenContext): Promise<HermesSession> {
     if (target.toolResults.has(id)) toolCalls.delete(id);
   };
 
-  const OUTPUT = new Set(["agent_message_chunk", "tool_call", "tool_call_update", "plan"]);
+  const OUTPUT = new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]);
 
   const handleUpdate = (update: Record<string, unknown>): void => {
     const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
@@ -684,8 +684,7 @@ async function openSession(context: OpenContext): Promise<HermesSession> {
     if (!target || (quietUntilPrompt && target.kind !== "continuation")) return;
     switch (kind) {
       case "agent_message_chunk": {
-        const content = isRecord(update.content) ? update.content : undefined;
-        const text = typeof content?.text === "string" ? content.text : "";
+        const text = acpChunkText(update);
         if (!text) break;
         target.said += text;
         const messageId = typeof update.messageId === "string" ? update.messageId : target.slash ? "slash" : undefined;
@@ -696,6 +695,12 @@ async function openSession(context: OpenContext): Promise<HermesSession> {
         target.bufferMessageId = messageId;
         target.buffer += text;
         safeCallback(() => target.callbacks.onAssistantTextDelta?.(text));
+        break;
+      }
+      case "agent_thought_chunk": {
+        const text = acpChunkText(update);
+        if (!text) break;
+        safeCallback(() => target.callbacks.onThinkingDelta?.(text));
         break;
       }
       case "tool_call":

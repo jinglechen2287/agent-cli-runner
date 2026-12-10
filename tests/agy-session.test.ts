@@ -354,6 +354,28 @@ describe("a turn's stream", () => {
     await session.close();
   });
 
+  it("streams agent_thought_chunk to onThinkingDelta while keeping prose separate", async () => {
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "planning" } });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy);
+    const thinking: string[] = [];
+    const texts: string[] = [];
+    const result = await session.runTurn({
+      prompt: "x",
+      onThinkingDelta: (delta) => thinking.push(delta),
+      onAssistantText: (text) => texts.push(text),
+    });
+    expect(thinking).toEqual(["planning"]);
+    expect(texts).toEqual(["Done."]);
+    expect(result.text).toBe("Done.");
+    await session.close();
+  });
+
   it("sends images as base64 blocks, and refuses ones agy can't take", async () => {
     const dir = home();
     writeFileSync(join(dir, "a.png"), Buffer.from([1, 2, 3]));

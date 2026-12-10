@@ -33,6 +33,13 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/** Extract the text payload of an ACP `agent_message_chunk` or
+ * `agent_thought_chunk` update, or `""` when absent. */
+export function acpChunkText(update: Record<string, unknown>): string {
+  const content = isRecord(update.content) ? update.content : undefined;
+  return typeof content?.text === "string" ? content.text : "";
+}
+
 /** Merge one `tool_call` / `tool_call_update` into the call's state. Answers
  * undefined for an update without a tool call id. */
 export function mergeAcpToolCall(

@@ -148,12 +148,19 @@ export interface AgentCallbacks {
    * it opts the run into partial-message streaming, which roughly doubles the
    * CLI's output volume — omit it for metadata runs that only need the result.
    *
-   * Fragments cover assistant prose only: extended thinking, streamed tool
-   * input, and background-subagent output are excluded. Concatenating every
-   * fragment between two `onAssistantText` calls reproduces the later message,
-   * so hosts should treat a fragment as scratch state that the completed
-   * message supersedes, never as transcript content in its own right. */
+   * Fragments cover assistant prose only: extended thinking streams through
+   * {@link onThinkingDelta}, while streamed tool input and background-subagent
+   * output are excluded. Concatenating every fragment between two
+   * `onAssistantText` calls reproduces the later message, so hosts should treat
+   * a fragment as scratch state that the completed message supersedes, never as
+   * transcript content in its own right. */
   onAssistantTextDelta?: (delta: string) => void;
+  /** Fired best-effort per provider with each fragment of parent-turn model
+   * reasoning as the model produces it. Models that omit or redact reasoning
+   * text, or have reasoning summaries turned off, emit none. Excludes
+   * background subagents and replayed session history, and never enters
+   * {@link onAssistantText} or `RunResult.text`. */
+  onThinkingDelta?: (delta: string) => void;
   /** Fired when the agent invokes a tool (deduplicated per tool invocation). */
   onToolUse?: (info: ToolUseInfo) => void;
   /** Fired when the provider reports the result for a tool invocation. */

@@ -87,6 +87,33 @@ describe("createClaudeTurnTranslator", () => {
     expect(onAssistantTextDelta).not.toHaveBeenCalled();
   });
 
+  it("streams parent thinking_delta to onThinkingDelta and ignores subagent thinking", () => {
+    const onThinkingDelta = vi.fn();
+    const onAssistantTextDelta = vi.fn();
+    feed({ onThinkingDelta, onAssistantTextDelta }, [
+      {
+        type: "stream_event",
+        event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "subagent thought" } },
+        parent_tool_use_id: "toolu_123",
+      },
+      {
+        type: "stream_event",
+        event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "step 1" } },
+        parent_tool_use_id: null,
+      },
+      {
+        type: "stream_event",
+        event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "" } },
+      },
+      {
+        type: "stream_event",
+        event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: " step 2" } },
+      },
+    ]);
+    expect(onThinkingDelta.mock.calls.map(([chunk]) => chunk)).toEqual(["step 1", " step 2"]);
+    expect(onAssistantTextDelta).not.toHaveBeenCalled();
+  });
+
   // Background subagents stream through the parent's output tagged with the
   // spawning tool call; their prose is not the parent turn's transcript.
   it("ignores text deltas emitted by a background subagent", () => {

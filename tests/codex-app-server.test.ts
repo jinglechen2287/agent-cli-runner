@@ -2186,6 +2186,49 @@ describe("Codex app-server runner", () => {
       .toEqual(["Hel", "lo", " there", "\n\n", "friend"]);
     expect(onAssistantText).toHaveBeenCalledWith("Hello there\n\nfriend");
   });
+
+  it("streams reasoning summary and raw text deltas for the active turn and ignores foreign ones", async () => {
+    const child = makeFakeChild();
+    const onThinkingDelta = vi.fn();
+    captureRequests(child, (message) => {
+      if (message.method === "initialize") {
+        send(child, { id: message.id, result: {} });
+      } else if (message.method === "thread/start") {
+        send(child, { id: message.id, result: { thread: { id: "thread-1" } } });
+      } else if (message.method === "turn/start") {
+        send(child, { id: message.id, result: { turn: completedTurn("turn-1", "inProgress") } });
+        send(child, {
+          method: "item/reasoning/summaryTextDelta",
+          params: { threadId: "thread-1", turnId: "turn-1", itemId: "r1", delta: "Checking ", summaryIndex: 0 },
+        });
+        send(child, {
+          method: "item/reasoning/textDelta",
+          params: { threadId: "thread-1", turnId: "turn-1", itemId: "r2", delta: "details", contentIndex: 0 },
+        });
+        send(child, {
+          method: "item/reasoning/summaryTextDelta",
+          params: { threadId: "thread-2", turnId: "turn-9", itemId: "r9", delta: "foreign thread", summaryIndex: 0 },
+        });
+        send(child, {
+          method: "item/reasoning/textDelta",
+          params: { threadId: "thread-1", turnId: "turn-0", itemId: "r0", delta: "stale turn", contentIndex: 0 },
+        });
+        send(child, {
+          method: "turn/completed",
+          params: { threadId: "thread-1", turn: completedTurn("turn-1") },
+        });
+      }
+    });
+
+    await runCodex({
+      prompt: "x",
+      cwd: "/tmp",
+      spawnFn: (() => child) as never,
+      onThinkingDelta,
+    });
+
+    expect(onThinkingDelta.mock.calls.map(([chunk]) => chunk)).toEqual(["Checking ", "details"]);
+  });
 });
 
 describe("Codex app-server turn attribution", () => {
