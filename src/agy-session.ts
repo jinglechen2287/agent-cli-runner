@@ -35,7 +35,9 @@ import {
   agyToolUse,
   agyUsage,
   isAgyDaemon,
+  isAgyScheduleCall,
   isAgySubagentCall,
+  isAgyTaskControlCall,
   isTerminalToolStatus,
   mergeAgyToolCall,
   permissionOptions,
@@ -172,6 +174,8 @@ export interface CreateAgySessionOptions {
    * schedules, other tools, and running subagents prevent that cancellation.
    * Off unless given. */
   commandHoldMs?: number;
+  /** Shorter hold used in place of `commandHoldMs` when every open outliving tool holding the turn is a non-daemon `execute` command that stayed open while the model ran another tool round. Requires `commandHoldMs`. */
+  abandonedCommandHoldMs?: number;
   /** Fail a turn that sees no update for this long while nothing it waits on
    * is open. Off unless given. */
   inactivityTimeoutMs?: number;
@@ -288,6 +292,12 @@ interface Run {
   toolUses: Set<string>;
   toolResults: Set<string>;
   openTools: Set<string>;
+  /** Tool call IDs already open in `toolCalls` before this run started, so late updates from prior turns are not treated as new tool rounds. */
+  inheritedTools: Set<string>;
+  /** True after a model-output boundary (`sendPrompt`, thought, non-blank message, or `usage_update`), so parallel sibling tools in one batch do not supersede each other. */
+  toolBatchClosed: boolean;
+  /** Open non-daemon `execute` command IDs that stayed open when the model moved on to a later tool round. */
+  supersededCommands: Set<string>;
   /** Subagents this run started. */
   agents: Set<string>;
   holding: boolean;
@@ -348,6 +358,14 @@ interface AgentEntry {
 export async function createAgySession(options: CreateAgySessionOptions): Promise<AgySession> {
   if (options.commandHoldMs !== undefined && !(Number.isFinite(options.commandHoldMs) && options.commandHoldMs > 0)) {
     throw new Error("commandHoldMs must be a positive number of milliseconds");
+  }
+  if (options.abandonedCommandHoldMs !== undefined) {
+    if (!(Number.isFinite(options.abandonedCommandHoldMs) && options.abandonedCommandHoldMs > 0)) {
+      throw new Error("abandonedCommandHoldMs must be a positive number of milliseconds");
+    }
+    if (options.commandHoldMs === undefined) {
+      throw new Error("abandonedCommandHoldMs requires commandHoldMs");
+    }
   }
   if (options.ephemeral && options.resumeSessionId) throw new Error("ephemeral agy sessions cannot resume a session");
   if (options.isolated) {
@@ -484,6 +502,8 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
   let promptAgentTimer: ReturnType<typeof setTimeout> | undefined;
   let commandHoldTimer: ReturnType<typeof setTimeout> | undefined;
+  let commandHoldArmedAt: number | undefined;
+  let commandHoldLimitMs: number | undefined;
   let commandHoldGraceTimer: ReturnType<typeof setTimeout> | undefined;
 
   const currentModel = (): string | undefined => {
@@ -606,6 +626,31 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   const isNonDaemonExecute = (call: AgyToolCall | undefined): boolean =>
     call !== undefined && call.kind === "execute" && !isAgyDaemon(call);
 
+  const markOpenCommandsSuperseded = (target: Run): void => {
+    for (const id of target.openTools) {
+      if (isNonDaemonExecute(toolCalls.get(id))) target.supersededCommands.add(id);
+    }
+  };
+
+  const allOpenCommandsSuperseded = (target: Run): boolean => {
+    let hasCommand = false;
+    for (const id of target.openTools) {
+      const call = toolCalls.get(id);
+      if (!call || !toolOutlivesPrompt(call)) continue;
+      if (!isNonDaemonExecute(call) || !target.supersededCommands.has(id)) return false;
+      hasCommand = true;
+    }
+    return hasCommand;
+  };
+
+  const commandHoldDelay = (target: Run): number | undefined => {
+    if (options.commandHoldMs === undefined) return undefined;
+    if (options.abandonedCommandHoldMs !== undefined && allOpenCommandsSuperseded(target)) {
+      return Math.min(options.abandonedCommandHoldMs, options.commandHoldMs);
+    }
+    return options.commandHoldMs;
+  };
+
   const isCancelRpcError = (error: Error): boolean =>
     error instanceof AgyTurnError
     && (error.code === -32800 || /^(?:request\s+)?cancell?ed$/i.test(error.message.trim()));
@@ -634,11 +679,18 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     return call !== undefined && toolOutlivesPrompt(call);
   });
 
-  /** Open tool calls other than daemons, which run on past every turn. */
-  const waitedTools = (target: Run): number => [...target.openTools].filter((id) => {
+  const isWaitedTool = (id: string): boolean => {
     const call = toolCalls.get(id);
     return call === undefined || !isAgyDaemon(call);
-  }).length;
+  };
+
+  /** Open tool calls other than daemons, which run on past every turn. */
+  const waitedTools = (target: Run): number => [...target.openTools].filter(isWaitedTool).length;
+
+  /** Open tool calls that keep a post-answer reply open past `usage_update`: everything waited on except commands already superseded when `abandonedCommandHoldMs` is set. */
+  const replyOpenTools = (target: Run): number => [...target.openTools].filter((id) =>
+    isWaitedTool(id) && !(options.abandonedCommandHoldMs !== undefined && target.supersededCommands.has(id)),
+  ).length;
 
   const backgroundOutstanding = (target: Run): boolean =>
     runningAgents(target).length > 0 || heldTools(target);
@@ -683,6 +735,8 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   const clearCommandHold = (): void => {
     if (commandHoldTimer) clearTimeout(commandHoldTimer);
     commandHoldTimer = undefined;
+    commandHoldArmedAt = undefined;
+    commandHoldLimitMs = undefined;
   };
 
   const clearCommandHoldGrace = (): void => {
@@ -860,13 +914,26 @@ async function openSession(context: OpenContext): Promise<AgySession> {
    * starts over; once nothing but commands holds the turn, it ends. Also
    * handles agy 1.5.25 holding `session/prompt` open behind backgrounded
    * non-daemon commands after streaming a final reply and `usage_update`. */
-  const armCommandHold = (target: Run): void => {
-    const limit = options.commandHoldMs;
+  const armCommandHold = (target: Run, elapsedMs = 0): void => {
+    const limit = commandHoldDelay(target);
     if (limit === undefined) return;
+    const clampedElapsed = Math.max(0, elapsedMs);
+    const remaining = Math.max(0, limit - clampedElapsed);
     clearCommandHold();
+    commandHoldArmedAt = Date.now() - clampedElapsed;
+    commandHoldLimitMs = limit;
     commandHoldTimer = setTimeout(() => {
       commandHoldTimer = undefined;
+      const firedLimit = commandHoldLimitMs;
+      const armedAt = commandHoldArmedAt;
+      commandHoldArmedAt = undefined;
+      commandHoldLimitMs = undefined;
       if (run !== target || target.done.settled) return;
+      const currentLimit = commandHoldDelay(target);
+      if (currentLimit !== undefined && firedLimit !== undefined && currentLimit > firedLimit) {
+        armCommandHold(target, armedAt !== undefined ? Date.now() - armedAt : firedLimit);
+        return;
+      }
       if (target.holding) {
         // A reply holds the turn while its quiet timer runs; once that has run out, a reply agy never closed holds it no longer.
         const replying = target.repliedSinceAnswer && replyTimer !== undefined;
@@ -879,7 +946,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         return;
       }
       void tryPreAnswerCommandHold(target);
-    }, limit);
+    }, remaining);
     commandHoldTimer.unref?.();
   };
 
@@ -916,7 +983,12 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
     target.commandHoldRelease = true;
     for (const id of target.openTools) target.releasedTools.add(id);
-    diagnose("releasing prompt after commandHoldMs while background command(s) stayed open");
+    const abandoned = options.abandonedCommandHoldMs !== undefined && allOpenCommandsSuperseded(target);
+    diagnose(
+      abandoned
+        ? "releasing prompt after abandonedCommandHoldMs while abandoned background command(s) stayed open"
+        : "releasing prompt after commandHoldMs while background command(s) stayed open",
+    );
     client.notify("session/cancel", { sessionId });
     clearCommandHoldGrace();
     commandHoldGraceTimer = setTimeout(() => {
@@ -1103,6 +1175,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     for (const id of target.releasedTools) {
       suppressedTools.add(id);
       target.openTools.delete(id);
+      target.supersededCommands.delete(id);
       toolCalls.delete(id);
     }
   };
@@ -1235,6 +1308,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     target.activitySeq += 1;
     target.freshReply = false;
     target.replyOpen = true;
+    target.toolBatchClosed = true;
     if (!target.holding) clearCommandHold();
     quietUntilPrompt = false;
     armPromptAgentCheck();
@@ -1327,6 +1401,10 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
     if (!target.toolUses.has(id)) {
       target.toolUses.add(id);
+      if (!target.inheritedTools.has(id) && !isAgyTaskControlCall(merged) && !isAgyScheduleCall(merged)) {
+        if (target.toolBatchClosed) markOpenCommandsSuperseded(target);
+        target.toolBatchClosed = false;
+      }
       if (!existing) target.freshReply = false;
       flush(target);
       if (isolated) {
@@ -1363,6 +1441,8 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
     if (isTerminalToolStatus(merged.status)) {
       target.openTools.delete(id);
+      target.supersededCommands.delete(id);
+      target.inheritedTools.delete(id);
       const agent = agents.get(id);
       if (merged.status === "failed" && agent?.info.status === "running") {
         // The launch failed, so no subagent will ever report back.
@@ -1438,8 +1518,8 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
     if (target && kind === "usage_update") target.replyOpen = false;
     if (target && (target.answered || target.kind === "continuation") && (isOutput(kind) || kind === "usage_update")) {
-      // A usage update closes the reply unless a tool is still running.
-      armReplyEnd(target, kind !== "usage_update" || waitedTools(target) > 0);
+      // A usage update closes the reply unless a non-superseded tool is still running.
+      armReplyEnd(target, kind !== "usage_update" || replyOpenTools(target) > 0);
     }
 
     switch (kind) {
@@ -1448,7 +1528,10 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         if (!target || !text) return;
         target.buffer += text;
         target.outputChars += text.length;
-        if (text.trim().length > 0) target.freshReply = true;
+        if (text.trim().length > 0) {
+          target.freshReply = true;
+          target.toolBatchClosed = true;
+        }
         if (isolated && target.outputChars > ISOLATED_MAX_OUTPUT_CHARS) {
           client.notify("session/cancel", { sessionId });
           target.cancelRequested = true;
@@ -1461,7 +1544,10 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         return;
       }
       case "agent_thought_chunk": {
-        if (target) target.freshReply = false;
+        if (target) {
+          target.freshReply = false;
+          target.toolBatchClosed = true;
+        }
         if (target?.buffer.trim()) flush(target);
         const text = acpChunkText(update);
         if (target && run === target && text) safeCallback(() => target.callbacks.onThinkingDelta?.(text));
@@ -1473,6 +1559,16 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         if (target && isPassivePreAnswerToolUpdate && !target.holding) {
           if (!preAnswerCommandHoldReady(target)) clearCommandHold();
           else if (!commandHoldTimer) armCommandHold(target);
+        }
+        if (target && commandHoldTimer !== undefined) {
+          const nextLimit = commandHoldDelay(target);
+          if (nextLimit !== undefined && commandHoldLimitMs !== undefined && nextLimit !== commandHoldLimitMs) {
+            // When a fresh command just finished and shrank the limit, start the shorter hold fresh so agy still gets the full grace window to reply to it.
+            const elapsed = nextLimit < commandHoldLimitMs
+              ? 0
+              : commandHoldArmedAt !== undefined ? Date.now() - commandHoldArmedAt : 0;
+            armCommandHold(target, elapsed);
+          }
         }
         return;
       case "plan": {
@@ -1499,6 +1595,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         lastUsage = usage;
         sizeUnknown = false;
         if (!target) return;
+        target.toolBatchClosed = true;
         target.usage = usage;
         // A reply agy sends by itself ends at its usage update: its text is
         // one message, whatever the quiet time then decides about the run.
@@ -1708,6 +1805,9 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       toolUses: new Set(),
       toolResults: new Set(),
       openTools: new Set(),
+      inheritedTools: new Set(toolCalls.keys()),
+      toolBatchClosed: false,
+      supersededCommands: new Set(),
       agents: new Set(),
       holding: false,
       answered: false,

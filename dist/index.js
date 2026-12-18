@@ -2974,11 +2974,17 @@ function isAgySubagentCall(call) {
   if (call.title === void 0 || !SUBAGENT_TITLES.has(call.title)) return false;
   return call.meta?.is_mcp_tool_call !== true;
 }
+function isAgyScheduleCall(call) {
+  return call.title !== void 0 && SCHEDULE_TITLES.has(call.title) && call.meta?.is_mcp_tool_call !== true;
+}
+function isAgyTaskControlCall(call) {
+  return call.name === "manage_task" && call.meta?.is_mcp_tool_call !== true;
+}
 function isAgyDaemon(call) {
   return call.kind === "execute" && input(call)?.IsDaemon === true;
 }
 function toolOutlivesPrompt(call) {
-  if (call.title !== void 0 && SCHEDULE_TITLES.has(call.title)) return true;
+  if (isAgyScheduleCall(call)) return true;
   return call.kind === "execute" && input(call)?.IsDaemon !== true;
 }
 var TOOL_NAMES = {
@@ -3323,6 +3329,14 @@ async function createAgySession(options) {
   if (options.commandHoldMs !== void 0 && !(Number.isFinite(options.commandHoldMs) && options.commandHoldMs > 0)) {
     throw new Error("commandHoldMs must be a positive number of milliseconds");
   }
+  if (options.abandonedCommandHoldMs !== void 0) {
+    if (!(Number.isFinite(options.abandonedCommandHoldMs) && options.abandonedCommandHoldMs > 0)) {
+      throw new Error("abandonedCommandHoldMs must be a positive number of milliseconds");
+    }
+    if (options.commandHoldMs === void 0) {
+      throw new Error("abandonedCommandHoldMs requires commandHoldMs");
+    }
+  }
   if (options.ephemeral && options.resumeSessionId) throw new Error("ephemeral agy sessions cannot resume a session");
   if (options.isolated) {
     if (options.resumeSessionId) throw new Error("isolated agy runs cannot resume a session");
@@ -3434,6 +3448,8 @@ async function openSession(context) {
   let holdTimer;
   let promptAgentTimer;
   let commandHoldTimer;
+  let commandHoldArmedAt;
+  let commandHoldLimitMs;
   let commandHoldGraceTimer;
   const currentModel = () => {
     const option = findOption(configOptions, "model");
@@ -3526,6 +3542,28 @@ async function openSession(context) {
     }
   };
   const isNonDaemonExecute = (call) => call !== void 0 && call.kind === "execute" && !isAgyDaemon(call);
+  const markOpenCommandsSuperseded = (target) => {
+    for (const id of target.openTools) {
+      if (isNonDaemonExecute(toolCalls.get(id))) target.supersededCommands.add(id);
+    }
+  };
+  const allOpenCommandsSuperseded = (target) => {
+    let hasCommand = false;
+    for (const id of target.openTools) {
+      const call = toolCalls.get(id);
+      if (!call || !toolOutlivesPrompt(call)) continue;
+      if (!isNonDaemonExecute(call) || !target.supersededCommands.has(id)) return false;
+      hasCommand = true;
+    }
+    return hasCommand;
+  };
+  const commandHoldDelay = (target) => {
+    if (options.commandHoldMs === void 0) return void 0;
+    if (options.abandonedCommandHoldMs !== void 0 && allOpenCommandsSuperseded(target)) {
+      return Math.min(options.abandonedCommandHoldMs, options.commandHoldMs);
+    }
+    return options.commandHoldMs;
+  };
   const isCancelRpcError = (error) => error instanceof AgyTurnError && (error.code === -32800 || /^(?:request\s+)?cancell?ed$/i.test(error.message.trim()));
   const preAnswerCommandHoldReady = (target) => {
     if (options.commandHoldMs === void 0) return false;
@@ -3547,10 +3585,14 @@ async function openSession(context) {
     const call = toolCalls.get(id);
     return call !== void 0 && toolOutlivesPrompt(call);
   });
-  const waitedTools = (target) => [...target.openTools].filter((id) => {
+  const isWaitedTool = (id) => {
     const call = toolCalls.get(id);
     return call === void 0 || !isAgyDaemon(call);
-  }).length;
+  };
+  const waitedTools = (target) => [...target.openTools].filter(isWaitedTool).length;
+  const replyOpenTools = (target) => [...target.openTools].filter(
+    (id) => isWaitedTool(id) && !(options.abandonedCommandHoldMs !== void 0 && target.supersededCommands.has(id))
+  ).length;
   const backgroundOutstanding = (target) => runningAgents(target).length > 0 || heldTools(target);
   const flush = (target) => {
     if (!target.buffer.trim()) {
@@ -3587,6 +3629,8 @@ async function openSession(context) {
   const clearCommandHold = () => {
     if (commandHoldTimer) clearTimeout(commandHoldTimer);
     commandHoldTimer = void 0;
+    commandHoldArmedAt = void 0;
+    commandHoldLimitMs = void 0;
   };
   const clearCommandHoldGrace = () => {
     if (commandHoldGraceTimer) clearTimeout(commandHoldGraceTimer);
@@ -3726,13 +3770,26 @@ async function openSession(context) {
     }, HOLD_CHECK_MS);
     holdTimer.unref?.();
   };
-  const armCommandHold = (target) => {
-    const limit = options.commandHoldMs;
+  const armCommandHold = (target, elapsedMs = 0) => {
+    const limit = commandHoldDelay(target);
     if (limit === void 0) return;
+    const clampedElapsed = Math.max(0, elapsedMs);
+    const remaining = Math.max(0, limit - clampedElapsed);
     clearCommandHold();
+    commandHoldArmedAt = Date.now() - clampedElapsed;
+    commandHoldLimitMs = limit;
     commandHoldTimer = setTimeout(() => {
       commandHoldTimer = void 0;
+      const firedLimit = commandHoldLimitMs;
+      const armedAt = commandHoldArmedAt;
+      commandHoldArmedAt = void 0;
+      commandHoldLimitMs = void 0;
       if (run !== target || target.done.settled) return;
+      const currentLimit = commandHoldDelay(target);
+      if (currentLimit !== void 0 && firedLimit !== void 0 && currentLimit > firedLimit) {
+        armCommandHold(target, armedAt !== void 0 ? Date.now() - armedAt : firedLimit);
+        return;
+      }
       if (target.holding) {
         const replying = target.repliedSinceAnswer && replyTimer !== void 0;
         if (!heldTools(target) || runningAgents(target).length > 0 || replying || pendingPermissions > 0) {
@@ -3743,7 +3800,7 @@ async function openSession(context) {
         return;
       }
       void tryPreAnswerCommandHold(target);
-    }, limit);
+    }, remaining);
     commandHoldTimer.unref?.();
   };
   const tryPreAnswerCommandHold = async (target) => {
@@ -3779,7 +3836,10 @@ async function openSession(context) {
     }
     target.commandHoldRelease = true;
     for (const id of target.openTools) target.releasedTools.add(id);
-    diagnose("releasing prompt after commandHoldMs while background command(s) stayed open");
+    const abandoned = options.abandonedCommandHoldMs !== void 0 && allOpenCommandsSuperseded(target);
+    diagnose(
+      abandoned ? "releasing prompt after abandonedCommandHoldMs while abandoned background command(s) stayed open" : "releasing prompt after commandHoldMs while background command(s) stayed open"
+    );
     client.notify("session/cancel", { sessionId });
     clearCommandHoldGrace();
     commandHoldGraceTimer = setTimeout(() => {
@@ -3938,6 +3998,7 @@ ${prompt}` : prompt
     for (const id of target.releasedTools) {
       suppressedTools.add(id);
       target.openTools.delete(id);
+      target.supersededCommands.delete(id);
       toolCalls.delete(id);
     }
   };
@@ -4059,6 +4120,7 @@ ${prompt}` : prompt
     target.activitySeq += 1;
     target.freshReply = false;
     target.replyOpen = true;
+    target.toolBatchClosed = true;
     if (!target.holding) clearCommandHold();
     quietUntilPrompt = false;
     armPromptAgentCheck();
@@ -4142,6 +4204,10 @@ ${prompt}` : prompt
     }
     if (!target.toolUses.has(id)) {
       target.toolUses.add(id);
+      if (!target.inheritedTools.has(id) && !isAgyTaskControlCall(merged) && !isAgyScheduleCall(merged)) {
+        if (target.toolBatchClosed) markOpenCommandsSuperseded(target);
+        target.toolBatchClosed = false;
+      }
       if (!existing) target.freshReply = false;
       flush(target);
       if (isolated) {
@@ -4177,6 +4243,8 @@ ${prompt}` : prompt
     }
     if (isTerminalToolStatus(merged.status)) {
       target.openTools.delete(id);
+      target.supersededCommands.delete(id);
+      target.inheritedTools.delete(id);
       const agent2 = agents.get(id);
       if (merged.status === "failed" && agent2?.info.status === "running") {
         const now = Date.now();
@@ -4239,7 +4307,7 @@ ${prompt}` : prompt
     }
     if (target && kind === "usage_update") target.replyOpen = false;
     if (target && (target.answered || target.kind === "continuation") && (isOutput(kind) || kind === "usage_update")) {
-      armReplyEnd(target, kind !== "usage_update" || waitedTools(target) > 0);
+      armReplyEnd(target, kind !== "usage_update" || replyOpenTools(target) > 0);
     }
     switch (kind) {
       case "agent_message_chunk": {
@@ -4247,7 +4315,10 @@ ${prompt}` : prompt
         if (!target || !text3) return;
         target.buffer += text3;
         target.outputChars += text3.length;
-        if (text3.trim().length > 0) target.freshReply = true;
+        if (text3.trim().length > 0) {
+          target.freshReply = true;
+          target.toolBatchClosed = true;
+        }
         if (isolated && target.outputChars > ISOLATED_MAX_OUTPUT_CHARS) {
           client.notify("session/cancel", { sessionId });
           target.cancelRequested = true;
@@ -4260,7 +4331,10 @@ ${prompt}` : prompt
         return;
       }
       case "agent_thought_chunk": {
-        if (target) target.freshReply = false;
+        if (target) {
+          target.freshReply = false;
+          target.toolBatchClosed = true;
+        }
         if (target?.buffer.trim()) flush(target);
         const text3 = acpChunkText(update);
         if (target && run === target && text3) safeCallback(() => target.callbacks.onThinkingDelta?.(text3));
@@ -4272,6 +4346,13 @@ ${prompt}` : prompt
         if (target && isPassivePreAnswerToolUpdate && !target.holding) {
           if (!preAnswerCommandHoldReady(target)) clearCommandHold();
           else if (!commandHoldTimer) armCommandHold(target);
+        }
+        if (target && commandHoldTimer !== void 0) {
+          const nextLimit = commandHoldDelay(target);
+          if (nextLimit !== void 0 && commandHoldLimitMs !== void 0 && nextLimit !== commandHoldLimitMs) {
+            const elapsed = nextLimit < commandHoldLimitMs ? 0 : commandHoldArmedAt !== void 0 ? Date.now() - commandHoldArmedAt : 0;
+            armCommandHold(target, elapsed);
+          }
         }
         return;
       case "plan": {
@@ -4294,6 +4375,7 @@ ${prompt}` : prompt
         lastUsage = usage;
         sizeUnknown = false;
         if (!target) return;
+        target.toolBatchClosed = true;
         target.usage = usage;
         if (target.answered || target.kind === "continuation") flush(target);
         safeCallback(() => target.callbacks.onUsage?.(usage));
@@ -4472,6 +4554,9 @@ ${prompt}` : prompt
       toolUses: /* @__PURE__ */ new Set(),
       toolResults: /* @__PURE__ */ new Set(),
       openTools: /* @__PURE__ */ new Set(),
+      inheritedTools: new Set(toolCalls.keys()),
+      toolBatchClosed: false,
+      supersededCommands: /* @__PURE__ */ new Set(),
       agents: /* @__PURE__ */ new Set(),
       holding: false,
       answered: false,

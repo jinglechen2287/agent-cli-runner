@@ -60,6 +60,16 @@ export function isAgySubagentCall(call: AgyToolCall): boolean {
   return call.meta?.is_mcp_tool_call !== true;
 }
 
+/** A native schedule wake call (`schedule`). Like `manage_task`, calling it to wait on background work does not mean the model abandoned other open commands. */
+export function isAgyScheduleCall(call: AgyToolCall): boolean {
+  return call.title !== undefined && SCHEDULE_TITLES.has(call.title) && call.meta?.is_mcp_tool_call !== true;
+}
+
+/** Antigravity's native background-task management tool (`manage_task`). Calling it to inspect or stop one task does not mean the model abandoned other open commands. */
+export function isAgyTaskControlCall(call: AgyToolCall): boolean {
+  return call.name === "manage_task" && call.meta?.is_mcp_tool_call !== true;
+}
+
 /** A tool the agent keeps running after its prompt ends, replying by itself
  * when it finishes: a command that is not a daemon, or a scheduled wake. */
 /** A command agy started to keep running, such as a dev server: no turn waits for it. */
@@ -68,7 +78,7 @@ export function isAgyDaemon(call: AgyToolCall): boolean {
 }
 
 export function toolOutlivesPrompt(call: AgyToolCall): boolean {
-  if (call.title !== undefined && SCHEDULE_TITLES.has(call.title)) return true;
+  if (isAgyScheduleCall(call)) return true;
   return call.kind === "execute" && input(call)?.IsDaemon !== true;
 }
 

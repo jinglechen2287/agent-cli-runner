@@ -1068,6 +1068,8 @@ interface CreateAgySessionOptions {
      * schedules, other tools, and running subagents prevent that cancellation.
      * Off unless given. */
     commandHoldMs?: number;
+    /** Shorter hold used in place of `commandHoldMs` when every open outliving tool holding the turn is a non-daemon `execute` command that stayed open while the model ran another tool round. Requires `commandHoldMs`. */
+    abandonedCommandHoldMs?: number;
     /** Fail a turn that sees no update for this long while nothing it waits on
      * is open. Off unless given. */
     inactivityTimeoutMs?: number;

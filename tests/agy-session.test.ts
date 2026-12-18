@@ -3612,4 +3612,691 @@ describe("pre-answer command hold", () => {
   });
 });
 
+describe("abandoned command hold", () => {
+  const execCmd = (id: string, command = "jest --watch") => ({
+    toolCallId: id,
+    name: "run_command",
+    kind: "execute",
+    title: command,
+    rawInput: { CommandLine: command, IsDaemon: false },
+  });
+  const readTool = (id: string, path = "/x/a.ts") => ({
+    toolCallId: id,
+    name: "read_file",
+    kind: "read",
+    title: `Read ${path}`,
+    locations: [{ path }],
+  });
+  const manageTask = (id: string, action: string) => ({
+    toolCallId: id,
+    name: "manage_task",
+    kind: "other",
+    title: "Run manage_task",
+    rawInput: { Action: action },
+  });
+  const scheduleTool = (id: string) => ({
+    toolCallId: id,
+    name: "schedule",
+    kind: "other",
+    title: "Run schedule",
+  });
+
+  it("refuses non-positive abandonedCommandHoldMs or abandonedCommandHoldMs without commandHoldMs", async () => {
+    const agy = setup({});
+    await expect(open(agy, { commandHoldMs: 100, abandonedCommandHoldMs: 0 })).rejects.toThrow(/abandonedCommandHoldMs/);
+    await expect(open(agy, { commandHoldMs: 100, abandonedCommandHoldMs: -5 })).rejects.toThrow(/abandonedCommandHoldMs/);
+    await expect(open(agy, { commandHoldMs: 100, abandonedCommandHoldMs: Number.NaN })).rejects.toThrow(/abandonedCommandHoldMs/);
+    await expect(open(agy, { abandonedCommandHoldMs: 25 })).rejects.toThrow(/commandHoldMs/);
+  });
+
+  it("releases a pre-answer abandoned command after abandonedCommandHoldMs when a later round runs tools", async () => {
+    for (const boundary of ["usage_update", "agent_thought_chunk"] as const) {
+      const cmd1 = execCmd("call_hung", "pnpm test");
+      const later = readTool("call_read", "/x/b.ts");
+      let promptId!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+          if (boundary === "usage_update") {
+            fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          } else {
+            fake.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Moving on." } });
+          }
+          fake.update({ sessionUpdate: "tool_call", ...later, status: "in_progress" });
+          fake.update({ sessionUpdate: "tool_call_update", ...later, status: "completed" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All done." } });
+          fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "failed" });
+          fake.respond(promptId, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const diagnostics: string[] = [];
+      const session = await open(agy, {
+        commandHoldMs: 400,
+        abandonedCommandHoldMs: 30,
+        onDiagnostic: (msg) => diagnostics.push(msg),
+      });
+      const startedAt = Date.now();
+      const result = await session.runTurn({ prompt: "fix it" });
+      const elapsed = Date.now() - startedAt;
+      expect(result.text).toBe("All done.");
+      expect(elapsed).toBeLessThan(250);
+      expect(diagnostics.some((msg) => msg.includes("abandonedCommandHoldMs"))).toBe(true);
+      await session.close();
+    }
+  });
+
+  it("keeps waiting full commandHoldMs when no later tool round ran after the backgrounded command", async () => {
+    const cmd1 = execCmd("call_wait", "pnpm build");
+    let promptId!: RpcMessage["id"];
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptId = message.id;
+        fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Waiting on the build." } });
+        fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+      },
+      onRequest(message, fake) {
+        if (message.method !== "session/cancel") return false;
+        fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "failed" });
+        fake.respond(promptId, { stopReason: "cancelled" });
+        return true;
+      },
+    });
+    const diagnostics: string[] = [];
+    const session = await open(agy, {
+      commandHoldMs: 140,
+      abandonedCommandHoldMs: 25,
+      onDiagnostic: (msg) => diagnostics.push(msg),
+    });
+    let settled = false;
+    const turn = session.runTurn({ prompt: "build" });
+    void turn.then(() => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    expect(settled).toBe(false);
+    expect(methods(agy)).not.toContain("session/cancel");
+    expect((await turn).text).toBe("Waiting on the build.");
+    expect(diagnostics.some((msg) => msg.includes("releasing prompt after commandHoldMs"))).toBe(true);
+    await session.close();
+  });
+
+  it("does not supersede a command when two parallel siblings complete in the same batch or a plan updates", async () => {
+    const cmd1 = execCmd("call_parallel", "pnpm test");
+    const readA = readTool("call_read_a", "/x/a.ts");
+    const readB = readTool("call_read_b", "/x/b.ts");
+    let promptId!: RpcMessage["id"];
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptId = message.id;
+        fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call", ...readA, status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call_update", ...readA, status: "completed" });
+        fake.update({ sessionUpdate: "tool_call", ...readB, status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call_update", ...readB, status: "completed" });
+        fake.update({ sessionUpdate: "plan", entries: [{ content: "Run tests", status: "in_progress", priority: "high" }] });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Waiting on tests." } });
+        fake.update({ sessionUpdate: "usage_update", used: 1500, size: 1_048_576 });
+      },
+      onRequest(message, fake) {
+        if (message.method !== "session/cancel") return false;
+        fake.respond(promptId, { stopReason: "cancelled" });
+        return true;
+      },
+    });
+    const session = await open(agy, { commandHoldMs: 140, abandonedCommandHoldMs: 25 });
+    let settled = false;
+    const turn = session.runTurn({ prompt: "test" });
+    void turn.then(() => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    expect(settled).toBe(false);
+    expect((await turn).text).toBe("Waiting on tests.");
+    await session.close();
+  });
+
+  it("does not supersede an active command when manage_task checks status or kills another task", async () => {
+    for (const action of ["status", "kill"] as const) {
+      const cmdA = execCmd("call_build_a", "pnpm build");
+      const cmdB = execCmd("call_stale_b", "sleep 60");
+      const ctrl = manageTask("call_manage", action);
+      let promptId!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmdA, status: "in_progress" });
+          if (action === "kill") {
+            fake.update({ sessionUpdate: "tool_call", ...cmdB, status: "in_progress" });
+          }
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          fake.update({ sessionUpdate: "tool_call", ...ctrl, status: "in_progress" });
+          fake.update({ sessionUpdate: "tool_call_update", ...ctrl, status: "completed" });
+          if (action === "kill") {
+            fake.update({ sessionUpdate: "tool_call_update", ...cmdB, status: "failed" });
+          }
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Waiting on build A." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1500, size: 1_048_576 });
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.respond(promptId, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 140, abandonedCommandHoldMs: 25 });
+      let settled = false;
+      const turn = session.runTurn({ prompt: "build" });
+      void turn.then(() => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 65));
+      expect(settled).toBe(false);
+      expect((await turn).text).toBe("Waiting on build A.");
+      await session.close();
+    }
+  });
+
+  it("does not treat a late update from a prior turn's command as a new tool round", async () => {
+    const cmd1 = execCmd("call_turn1", "sleep 60");
+    const cmd2 = execCmd("call_turn2", "pnpm build");
+    let turnNum = 0;
+    let p2!: RpcMessage["id"];
+    const agy = setup({
+      onPrompt(message, fake) {
+        turnNum += 1;
+        if (turnNum === 1) {
+          fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Turn 1." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          fake.respond(message.id, { stopReason: "end_turn" });
+        } else {
+          p2 = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmd2, status: "in_progress" });
+          fake.update({ sessionUpdate: "usage_update", used: 1500, size: 1_048_576 });
+          // Turn 1's still-open command finishes during Turn 2 after a round boundary.
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "completed" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Waiting on turn 2 build." } });
+          fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+        }
+      },
+      onRequest(message, fake) {
+        if (message.method !== "session/cancel") return false;
+        fake.respond(p2, { stopReason: "cancelled" });
+        return true;
+      },
+    });
+    const session = await open(agy, { commandHoldMs: 140, abandonedCommandHoldMs: 25 });
+    expect((await session.runTurn({ prompt: "t1" })).text).toBe("Turn 1.");
+    let settled = false;
+    const t2 = session.runTurn({ prompt: "t2" });
+    void t2.then(() => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    expect(settled).toBe(false);
+    expect((await t2).text).toBe("Waiting on turn 2 build.");
+    await session.close();
+  });
+
+  it("marks an earlier command superseded even when a later tool sends request_permission before tool_call", async () => {
+    const cmd1 = execCmd("call_old", "pnpm test");
+    const later = readTool("call_perm_first", "/x/c.ts");
+    let promptId!: RpcMessage["id"];
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptId = message.id;
+        fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+        fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        fake.ask("p1", "session/request_permission", {
+          sessionId: SESSION,
+          toolCall: { ...later, status: "pending" },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        });
+        setTimeout(() => {
+          fake.update({ sessionUpdate: "tool_call", ...later, status: "in_progress" });
+          fake.update({ sessionUpdate: "tool_call_update", ...later, status: "completed" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done after permission." } });
+          fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+        }, 10);
+      },
+      onRequest(message, fake) {
+        if (message.method !== "session/cancel") return false;
+        fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "failed" });
+        fake.respond(promptId, { stopReason: "cancelled" });
+        return true;
+      },
+    });
+    const session = await open(agy, {
+      dangerouslySkipPermissions: true,
+      commandHoldMs: 400,
+      abandonedCommandHoldMs: 30,
+    });
+    const startedAt = Date.now();
+    const result = await session.runTurn({ prompt: "go" });
+    expect(result.text).toBe("Done after permission.");
+    expect(Date.now() - startedAt).toBeLessThan(250);
+    await session.close();
+  });
+
+  it("waits full commandHoldMs while a fresh command runs alongside an abandoned one, then releases quickly once the fresh command finishes and agy replies", async () => {
+    const cmd1 = execCmd("call_old_bg", "sleep 60");
+    const cmd2 = execCmd("call_new_bg", "pnpm build");
+    let promptId!: RpcMessage["id"];
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptId = message.id;
+        fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+        fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        fake.update({ sessionUpdate: "tool_call", ...cmd2, status: "in_progress" });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Waiting on cmd2." } });
+        fake.update({ sessionUpdate: "usage_update", used: 1500, size: 1_048_576 });
+        setTimeout(() => {
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd2, status: "completed" });
+          fake.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Build done." } });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "cmd2 finished." } });
+          fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+        }, 70);
+      },
+      onRequest(message, fake) {
+        if (message.method !== "session/cancel") return false;
+        fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "failed" });
+        fake.respond(promptId, { stopReason: "cancelled" });
+        return true;
+      },
+    });
+    const session = await open(agy, { commandHoldMs: 400, abandonedCommandHoldMs: 25 });
+    const startedAt = Date.now();
+    const result = await session.runTurn({ prompt: "build" });
+    const elapsed = Date.now() - startedAt;
+    expect(result.text).toBe("cmd2 finished.");
+    expect(elapsed).toBeGreaterThanOrEqual(70);
+    expect(elapsed).toBeLessThan(260);
+    await session.close();
+  });
+
+  it("uses abandonedCommandHoldMs after end_turn for a superseded command, while an open schedule still holds for commandHoldMs", async () => {
+    {
+      const cmd1 = execCmd("call_abandoned_post", "sleep 60");
+      const later = readTool("call_read_post", "/x/d.ts");
+      const agy = setup({
+        onPrompt(message, fake) {
+          fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          fake.update({ sessionUpdate: "tool_call", ...later, status: "in_progress" });
+          fake.update({ sessionUpdate: "tool_call_update", ...later, status: "completed" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Post-answer done." } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 400, abandonedCommandHoldMs: 30 });
+      const startedAt = Date.now();
+      expect((await session.runTurn({ prompt: "go" })).text).toBe("Post-answer done.");
+      expect(Date.now() - startedAt).toBeLessThan(250);
+      await session.close();
+    }
+    {
+      const cmd1 = execCmd("call_with_sched", "sleep 60");
+      const sched = scheduleTool("call_sched");
+      const agy = setup({
+        onPrompt(message, fake) {
+          fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          fake.update({ sessionUpdate: "tool_call", ...sched, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Scheduled." } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 140, abandonedCommandHoldMs: 25 });
+      let settled = false;
+      const turn = session.runTurn({ prompt: "schedule" });
+      void turn.then(() => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 65));
+      expect(settled).toBe(false);
+      expect((await turn).text).toBe("Scheduled.");
+      await session.close();
+    }
+  });
+
+  it("handles a steer while a command runs: text-only keeps full hold, new tool marks the command superseded", async () => {
+    for (const runToolOnSteer of [false, true]) {
+      const cmd1 = execCmd("call_steered", "pnpm test");
+      const later = readTool("call_after_steer", "/x/e.ts");
+      let p1!: RpcMessage["id"];
+      let p2!: RpcMessage["id"];
+      let count = 0;
+      const agy = setup({
+        onPrompt(message, fake) {
+          count += 1;
+          if (count === 1) {
+            p1 = message.id;
+            fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+          } else {
+            p2 = message.id;
+            fake.respond(p1, { stopReason: "cancelled" });
+            if (runToolOnSteer) {
+              fake.update({ sessionUpdate: "tool_call", ...later, status: "in_progress" });
+              fake.update({ sessionUpdate: "tool_call_update", ...later, status: "completed" });
+            }
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Steer reply." } });
+            fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+          }
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.respond(p2, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 250, abandonedCommandHoldMs: 25 });
+      let settled = false;
+      const turn = session.runTurn({ prompt: "start" });
+      void turn.then(() => { settled = true; });
+      await vi.waitFor(() => expect(count).toBe(1));
+      await session.steer({ prompt: "check something" });
+      if (runToolOnSteer) {
+        const startedAt = Date.now();
+        expect((await turn).text).toBe("Steer reply.");
+        expect(Date.now() - startedAt).toBeLessThan(180);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 75));
+        expect(settled).toBe(false);
+        expect((await turn).text).toBe("Steer reply.");
+      }
+      await session.close();
+    }
+  });
+
+  it("keeps a superseded command marked across a 404 retry and releases in abandonedCommandHoldMs", async () => {
+    const dir = home();
+    makeConversationDb(dir);
+    const cmd1 = execCmd("call_404_bg", "sleep 60");
+    const later = readTool("call_404_read", "/x/f.ts");
+    let count = 0;
+    let p2!: RpcMessage["id"];
+    const agy = setup({
+      onPrompt(message, fake) {
+        count += 1;
+        if (count === 1) {
+          fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          fake.update({ sessionUpdate: "tool_call", ...later, status: "in_progress" });
+          fake.update({ sessionUpdate: "tool_call_update", ...later, status: "completed" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n" } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+        } else {
+          p2 = message.id;
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Recovered." } });
+          fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+        }
+      },
+      onRequest(message, fake) {
+        if (message.method !== "session/cancel") return false;
+        fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "failed" });
+        fake.respond(p2, { stopReason: "cancelled" });
+        return true;
+      },
+    });
+    let stepCalls = 0;
+    const reader: AgyStepReader = {
+      lastIndex: () => 10,
+      lastStepAfter: () => {
+        stepCalls += 1;
+        if (stepCalls === 1) {
+          return { index: 12, type: 17, payload: new TextEncoder().encode("NOT_FOUND (code 404): Requested entity was not found."), reachedModel: true };
+        }
+        return { index: 14, type: 15, payload: null, reachedModel: true };
+      },
+    };
+    const session = await open(agy, {
+      env: { HOME: dir },
+      stepReader: reader,
+      commandHoldMs: 400,
+      abandonedCommandHoldMs: 30,
+    });
+    const startedAt = Date.now();
+    const result = await session.runTurn({ prompt: "go" });
+    expect(count).toBe(2);
+    expect(result.text).toBe("Recovered.");
+    expect(Date.now() - startedAt).toBeLessThan(260);
+    await session.close();
+  });
+
+  it("does not supersede a command when a later schedule opens and completes before the command finishes", async () => {
+    const cmd1 = execCmd("call_sched_wait", "pnpm build");
+    const sched = scheduleTool("call_sched_poll");
+    const check = manageTask("call_sched_check", "status");
+    let promptId!: RpcMessage["id"];
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptId = message.id;
+        fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+        fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+        fake.update({ sessionUpdate: "tool_call", ...sched, status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call_update", ...sched, status: "completed" });
+        fake.update({ sessionUpdate: "usage_update", used: 1200, size: 1_048_576 });
+        fake.update({ sessionUpdate: "tool_call", ...check, status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call_update", ...check, status: "completed" });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Still building." } });
+        fake.update({ sessionUpdate: "usage_update", used: 1500, size: 1_048_576 });
+      },
+      onRequest(message, fake) {
+        if (message.method !== "session/cancel") return false;
+        fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "failed" });
+        fake.respond(promptId, { stopReason: "cancelled" });
+        return true;
+      },
+    });
+    const session = await open(agy, { commandHoldMs: 140, abandonedCommandHoldMs: 25 });
+    let settled = false;
+    const turn = session.runTurn({ prompt: "build" });
+    void turn.then(() => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    expect(settled).toBe(false);
+    expect((await turn).text).toBe("Still building.");
+    await session.close();
+  });
+
+  it("recalculates a post-end_turn hold when open commands change in either direction", async () => {
+    {
+      // Fresh command finishes beside an abandoned one -> hold shortens to abandonedCommandHoldMs.
+      const cmd1 = execCmd("call_post_old", "sleep 60");
+      const cmd2 = execCmd("call_post_fresh", "pnpm build");
+      const agy = setup({
+        onPrompt(message, fake) {
+          fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          fake.update({ sessionUpdate: "tool_call", ...cmd2, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started build." } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+          setTimeout(() => {
+            fake.update({ sessionUpdate: "tool_call_update", ...cmd2, status: "completed" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Build finished." } });
+            fake.update({ sessionUpdate: "usage_update", used: 1500, size: 1_048_576 });
+          }, 30);
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 400, abandonedCommandHoldMs: 30, replyQuietMs: 20 });
+      const startedAt = Date.now();
+      const result = await session.runTurn({ prompt: "build" });
+      expect(result.text).toBe("Build finished.");
+      expect(Date.now() - startedAt).toBeLessThan(220);
+      await session.close();
+    }
+    {
+      // Fresh command starts during an abandoned post-end_turn hold -> hold lengthens instead of ending at abandonedCommandHoldMs.
+      const cmd1 = execCmd("call_post_abandoned", "sleep 60");
+      const later = readTool("call_post_read", "/x/g.ts");
+      const cmd2 = execCmd("call_post_new", "pnpm test");
+      const agy = setup({
+        onPrompt(message, fake) {
+          fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          fake.update({ sessionUpdate: "tool_call", ...later, status: "in_progress" });
+          fake.update({ sessionUpdate: "tool_call_update", ...later, status: "completed" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+          fake.respond(message.id, { stopReason: "end_turn" });
+          setTimeout(() => {
+            fake.update({ sessionUpdate: "tool_call", ...cmd2, status: "in_progress" });
+            fake.update({ sessionUpdate: "usage_update", used: 1500, size: 1_048_576 });
+          }, 15);
+          setTimeout(() => {
+            fake.update({ sessionUpdate: "tool_call_update", ...cmd2, status: "completed" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fresh command done." } });
+            fake.update({ sessionUpdate: "usage_update", used: 1800, size: 1_048_576 });
+          }, 100);
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 400, abandonedCommandHoldMs: 40, replyQuietMs: 10 });
+      let settled = false;
+      const turn = session.runTurn({ prompt: "go" });
+      void turn.then(() => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 75));
+      expect(settled).toBe(false);
+      expect((await turn).text).toBe("Fresh command done.");
+      await session.close();
+    }
+  });
+
+  it("keeps a held turn open past commandHoldMs when a follow-up reply runs a command and sends usage_update", async () => {
+    const cmdA = execCmd("call_hold_a", "sleep 1");
+    const cmdB = execCmd("call_hold_b", "npm test");
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "tool_call", ...cmdA, status: "in_progress" });
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started A." } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+        setTimeout(() => {
+          fake.update({ sessionUpdate: "tool_call_update", ...cmdA, status: "completed" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Running B." } });
+          fake.update({ sessionUpdate: "tool_call", ...cmdB, status: "in_progress" });
+          fake.update({ sessionUpdate: "usage_update", used: 1200, size: 1_048_576 });
+        }, 25);
+        setTimeout(() => {
+          fake.update({ sessionUpdate: "tool_call_update", ...cmdB, status: "completed" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "B passed." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1600, size: 1_048_576 });
+        }, 120);
+      },
+    });
+    const session = await open(agy, { commandHoldMs: 80, replyQuietMs: 15 });
+    expect((await session.runTurn({ prompt: "go" })).text).toBe("B passed.");
+    await session.close();
+  });
+
+  it("recalculates a pre-answer hold when a prior-turn command joins passively or a fresh command finishes passively", async () => {
+    {
+      // Prior-turn command X emits an in_progress update during Turn 2's abandoned hold -> lengthens to commandHoldMs.
+      const cmdX = execCmd("call_pre_x", "sleep 60");
+      const cmdY = execCmd("call_pre_y", "pnpm test");
+      const later = readTool("call_pre_read", "/x/h.ts");
+      let turnNum = 0;
+      let p2!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          turnNum += 1;
+          if (turnNum === 1) {
+            fake.update({ sessionUpdate: "tool_call", ...cmdX, status: "in_progress" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Turn 1." } });
+            fake.respond(message.id, { stopReason: "end_turn" });
+          } else {
+            p2 = message.id;
+            fake.update({ sessionUpdate: "tool_call", ...cmdY, status: "in_progress" });
+            fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+            fake.update({ sessionUpdate: "tool_call", ...later, status: "in_progress" });
+            fake.update({ sessionUpdate: "tool_call_update", ...later, status: "completed" });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Turn 2 done." } });
+            fake.update({ sessionUpdate: "usage_update", used: 1500, size: 1_048_576 });
+            setTimeout(() => {
+              fake.update({ sessionUpdate: "tool_call_update", ...cmdX, status: "in_progress", rawOutput: { output: "still running" } });
+            }, 10);
+          }
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.respond(p2, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 160, abandonedCommandHoldMs: 30 });
+      expect((await session.runTurn({ prompt: "t1" })).text).toBe("Turn 1.");
+      let settled = false;
+      const t2 = session.runTurn({ prompt: "t2" });
+      void t2.then(() => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 75));
+      expect(settled).toBe(false);
+      expect((await t2).text).toBe("Turn 2 done.");
+      await session.close();
+    }
+    {
+      // Fresh command finishes passively beside an abandoned one -> shortens to abandonedCommandHoldMs.
+      const cmd1 = execCmd("call_pre_old", "sleep 60");
+      const cmd2 = execCmd("call_pre_fresh", "pnpm build");
+      let promptId!: RpcMessage["id"];
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          fake.update({ sessionUpdate: "tool_call", ...cmd2, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Waiting." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1500, size: 1_048_576 });
+          setTimeout(() => {
+            fake.update({ sessionUpdate: "tool_call_update", ...cmd2, status: "completed" });
+          }, 20);
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "failed" });
+          fake.respond(promptId, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 400, abandonedCommandHoldMs: 30 });
+      const startedAt = Date.now();
+      expect((await session.runTurn({ prompt: "build" })).text).toBe("Waiting.");
+      expect(Date.now() - startedAt).toBeLessThan(220);
+      await session.close();
+    }
+    {
+      // Fresh command finishes after more than abandonedCommandHoldMs has elapsed -> abandoned hold restarts from zero so agy still has time to reply.
+      const cmd1 = execCmd("call_pre_old_gap", "sleep 60");
+      const cmd2 = execCmd("call_pre_fresh_gap", "pnpm build");
+      let promptId!: RpcMessage["id"];
+      let cancelledBeforeReply = false;
+      let replied = false;
+      const agy = setup({
+        onPrompt(message, fake) {
+          promptId = message.id;
+          fake.update({ sessionUpdate: "tool_call", ...cmd1, status: "in_progress" });
+          fake.update({ sessionUpdate: "usage_update", used: 1000, size: 1_048_576 });
+          fake.update({ sessionUpdate: "tool_call", ...cmd2, status: "in_progress" });
+          fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Waiting on build." } });
+          fake.update({ sessionUpdate: "usage_update", used: 1500, size: 1_048_576 });
+          setTimeout(() => {
+            fake.update({ sessionUpdate: "tool_call_update", ...cmd2, status: "completed" });
+          }, 70);
+          setTimeout(() => {
+            replied = true;
+            fake.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Build completed." } });
+            fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Build succeeded." } });
+            fake.update({ sessionUpdate: "usage_update", used: 2000, size: 1_048_576 });
+          }, 95);
+        },
+        onRequest(message, fake) {
+          if (message.method !== "session/cancel") return false;
+          if (!replied) cancelledBeforeReply = true;
+          fake.update({ sessionUpdate: "tool_call_update", ...cmd1, status: "failed" });
+          fake.respond(promptId, { stopReason: "cancelled" });
+          return true;
+        },
+      });
+      const session = await open(agy, { commandHoldMs: 400, abandonedCommandHoldMs: 45 });
+      const result = await session.runTurn({ prompt: "build" });
+      expect(cancelledBeforeReply).toBe(false);
+      expect(result.text).toBe("Build succeeded.");
+      await session.close();
+    }
+  });
+});
+
+
 

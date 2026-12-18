@@ -6,7 +6,9 @@ import {
   agyToolResult,
   agyToolUse,
   agyUsage,
+  isAgyScheduleCall,
   isAgySubagentCall,
+  isAgyTaskControlCall,
   mergeAgyToolCall,
   pickPermissionOption,
   toolOutlivesPrompt,
@@ -90,6 +92,19 @@ describe("subagent and held-tool predicates", () => {
     expect(toolOutlivesPrompt(call({ toolCallId: "c", kind: "execute", rawInput: { CommandLine: "serve", IsDaemon: true } }))).toBe(false);
     expect(toolOutlivesPrompt(call({ toolCallId: "c", kind: "other", title: "Run schedule" }))).toBe(true);
     expect(toolOutlivesPrompt(call({ toolCallId: "c", kind: "read", title: "File x" }))).toBe(false);
+  });
+
+  it("recognizes manage_task calls across every action so they don't supersede other commands", () => {
+    for (const action of ["status", "list", "send_input", "kill"]) {
+      expect(isAgyTaskControlCall(call({ toolCallId: "c", name: "manage_task", kind: "other", title: "Run manage_task", rawInput: { Action: action } }))).toBe(true);
+    }
+    expect(isAgyTaskControlCall(call({ toolCallId: "c", name: "manage_task", kind: "other", title: "Run manage_task" }))).toBe(true);
+    expect(isAgyTaskControlCall(call({ toolCallId: "c", name: "manage_task", kind: "other", title: "Run manage_task", _meta: { is_mcp_tool_call: true } }))).toBe(false);
+    expect(isAgyTaskControlCall(call({ toolCallId: "c", name: "run_command", kind: "execute", title: "sleep 5" }))).toBe(false);
+    expect(isAgyTaskControlCall(call({ toolCallId: "c", name: "read_file", kind: "read", title: "File x" }))).toBe(false);
+    expect(isAgyScheduleCall(call({ toolCallId: "c", kind: "other", title: "Run schedule" }))).toBe(true);
+    expect(isAgyScheduleCall(call({ toolCallId: "c", kind: "other", title: "Running schedule" }))).toBe(true);
+    expect(isAgyScheduleCall(call({ toolCallId: "c", kind: "other", title: "Run schedule", _meta: { is_mcp_tool_call: true } }))).toBe(false);
   });
 });
 
