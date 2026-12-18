@@ -9180,10 +9180,6 @@ async function resolveRealPath(executable, env) {
   if (!found) return null;
   return realpath(found).catch(() => null);
 }
-async function resolveHomebrewCask(executable, env) {
-  const real = await resolveRealPath(executable, env);
-  return real ? homebrewCaskAt(real) : null;
-}
 function homebrewCaskApiUrl(cask) {
   return `https://formulae.brew.sh/api/cask/${cask}.json`;
 }
@@ -9239,6 +9235,29 @@ async function resolveAgyInstall(executable, env) {
 }
 
 // src/claude-install.ts
+import { realpath as realpath3 } from "node:fs/promises";
+import { homedir as homedir3 } from "node:os";
+import { join as join8 } from "node:path";
+
+// src/npm-global.ts
+function nonNpmGlobalManagerAt(rawPath) {
+  const normalized = rawPath.replaceAll("\\", "/").toLowerCase();
+  if (normalized.includes("/.bun/install/global/")) return "bun";
+  if (/\/pnpm\/global\//.test(normalized)) return "pnpm";
+  if (normalized.includes("/yarn/global/") || normalized.includes("/yarn/data/global/")) return "yarn";
+  return null;
+}
+function globalNpmManagerAt(realPath, packageName) {
+  const path = realPath.replaceAll("\\", "/");
+  const pkg = `/node_modules/${packageName}/`;
+  if (!path.includes(pkg)) return null;
+  const nonNpm = nonNpmGlobalManagerAt(path);
+  if (nonNpm) return nonNpm;
+  if (path.includes(`/lib${pkg}`) || path.includes(`/npm${pkg}`)) return "npm";
+  return null;
+}
+
+// src/claude-install.ts
 var CLAUDE_CASKS = {
   "claude-code": "stable",
   "claude-code@latest": "latest"
@@ -9262,10 +9281,9 @@ function parseClaudeDoctor(output) {
   };
 }
 function globalPackageManager(path) {
-  const normalized = path.replaceAll("\\", "/").toLowerCase();
-  if (normalized.includes("/.bun/install/global/")) return "bun";
-  if (normalized.includes("/.pnpm/") || normalized.includes("/pnpm/global/")) return "pnpm";
-  if (normalized.includes("/yarn/global/") || normalized.includes("/yarn/data/global/")) return "yarn";
+  const manager = nonNpmGlobalManagerAt(path);
+  if (manager) return manager;
+  if (path.replaceAll("\\", "/").toLowerCase().includes("/.pnpm/")) return "pnpm";
   return null;
 }
 function classifyClaudeInstall(realPath, doctor) {
@@ -9307,15 +9325,59 @@ function classifyClaudeInstall(realPath, doctor) {
       return { kind: "unknown" };
   }
 }
+async function isNativeClaudePath(realPath, env) {
+  const rawHome = env.HOME ?? env.USERPROFILE ?? homedir3();
+  const versionsDir = await realpath3(join8(rawHome, ".local", "share", "claude", "versions")).catch(() => void 0);
+  if (!versionsDir) return false;
+  const normalizedReal = realPath.replaceAll("\\", "/");
+  const normalizedDir = versionsDir.replaceAll("\\", "/").replace(/\/+$/, "");
+  return normalizedReal.startsWith(`${normalizedDir}/`);
+}
 async function resolveClaudeInstall(executable, env, doctorOutput) {
   const realPath = await resolveRealPath(executable, env);
-  return classifyClaudeInstall(realPath, doctorOutput === null ? null : parseClaudeDoctor(doctorOutput));
+  const classified = classifyClaudeInstall(realPath, doctorOutput === null ? null : parseClaudeDoctor(doctorOutput));
+  if (doctorOutput === null && classified.kind === "unknown" && realPath && await isNativeClaudePath(realPath, env)) {
+    return { kind: "unknown", likelyNative: true };
+  }
+  return classified;
+}
+
+// src/codex-install.ts
+import { realpath as realpath4 } from "node:fs/promises";
+import { homedir as homedir4 } from "node:os";
+import { join as join9 } from "node:path";
+var CODEX_GITHUB_LATEST_URL = "https://github.com/openai/codex/releases/latest";
+var CODEX_NPM_LATEST_URL = "https://registry.npmjs.org/@openai/codex/latest";
+var CODEX_NPM_PACKAGE = "@openai/codex";
+function parseCodexReleaseTag(location) {
+  const match = /\/releases\/tag\/(?:rust-)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:[/?#]|$)/.exec(location);
+  return match?.[1] ?? null;
+}
+function codexInstallAt(real, codexHome) {
+  const cask = homebrewCaskAt(real);
+  if (cask) return cask.cask === "codex" ? { kind: "homebrew", ...cask } : { kind: "other" };
+  const path = real.replaceAll("\\", "/");
+  const normalizedHome = codexHome.replaceAll("\\", "/").replace(/\/+$/, "");
+  if (normalizedHome && path.startsWith(`${normalizedHome}/packages/standalone/releases/`)) {
+    return { kind: "standalone" };
+  }
+  const manager = globalNpmManagerAt(path, CODEX_NPM_PACKAGE);
+  if (manager === "npm" || manager === "bun" || manager === "pnpm") return { kind: manager };
+  return { kind: "other" };
+}
+async function resolveCodexInstall(executable, env) {
+  const real = await resolveRealPath(executable, env);
+  if (!real) return { kind: "other" };
+  const rawHome = env.HOME ?? env.USERPROFILE ?? homedir4();
+  const rawCodexHome = env.CODEX_HOME || join9(rawHome, ".codex");
+  const codexHome = await realpath4(rawCodexHome).catch(() => rawCodexHome);
+  return codexInstallAt(real, codexHome);
 }
 
 // src/opencode-install.ts
-import { realpath as realpath3, stat as stat3 } from "node:fs/promises";
-import { homedir as homedir3 } from "node:os";
-import { dirname as dirname2, join as join8 } from "node:path";
+import { realpath as realpath5, stat as stat3 } from "node:fs/promises";
+import { homedir as homedir5 } from "node:os";
+import { dirname as dirname2, join as join10 } from "node:path";
 var OPENCODE_NPM_PACKAGE = "@opencode/cli";
 var OPENCODE_NPM_URL = `https://registry.npmjs.org/${OPENCODE_NPM_PACKAGE}`;
 function opencodeInstallAt(real, home) {
@@ -9323,39 +9385,34 @@ function opencodeInstallAt(real, home) {
   if (formula) return formula.formula === "opencode" ? { kind: "homebrew", ...formula } : { kind: "unknown" };
   const path = real.replaceAll("\\", "/");
   if (path === `${home.replaceAll("\\", "/")}/.opencode/bin/opencode`) return { kind: "curl" };
-  const pkg = `/node_modules/${OPENCODE_NPM_PACKAGE}/`;
-  if (!path.includes(pkg)) return { kind: "unknown" };
-  if (path.includes(`/.bun/install/global${pkg}`)) return { kind: "bun" };
-  if (/\/pnpm\/global\//.test(path)) return { kind: "pnpm" };
-  if (path.includes(`/yarn/global${pkg}`)) return { kind: "yarn" };
-  if (path.includes(`/lib${pkg}`) || path.includes(`/npm${pkg}`)) return { kind: "npm" };
-  return { kind: "unknown" };
+  const manager = globalNpmManagerAt(path, OPENCODE_NPM_PACKAGE);
+  return manager ? { kind: manager } : { kind: "unknown" };
 }
 var isDirectory = (path) => stat3(path).then((info) => info.isDirectory(), () => false);
 async function windowsPackagePath(shim) {
   const dir = dirname2(shim);
-  const beside = join8(dir, "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
-  if (await isDirectory(beside)) return join8(beside, "bin", "opencode");
+  const beside = join10(dir, "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
+  if (await isDirectory(beside)) return join10(beside, "bin", "opencode");
   if (dir.replaceAll("\\", "/").endsWith("/.bun/bin")) {
-    const global = join8(dir, "..", "install", "global", "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
-    if (await isDirectory(global)) return join8(global, "bin", "opencode");
+    const global = join10(dir, "..", "install", "global", "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
+    if (await isDirectory(global)) return join10(global, "bin", "opencode");
   }
   return void 0;
 }
 async function resolveOpencodeInstall(executable, env, { platform = process.platform } = {}) {
-  const rawHome = env.HOME ?? env.USERPROFILE ?? homedir3();
-  const home = await realpath3(rawHome).catch(() => rawHome);
+  const rawHome = env.HOME ?? env.USERPROFILE ?? homedir5();
+  const home = await realpath5(rawHome).catch(() => rawHome);
   if (platform === "win32") {
     const found = resolveExecutable(executable, env, { platform });
     if (!found) return { kind: "unknown" };
-    const real2 = await realpath3(found).catch(() => found);
+    const real2 = await realpath5(found).catch(() => found);
     const pkg = await windowsPackagePath(real2);
-    return pkg ? opencodeInstallAt(await realpath3(pkg).catch(() => pkg), home) : { kind: "unknown" };
+    return pkg ? opencodeInstallAt(await realpath5(pkg).catch(() => pkg), home) : { kind: "unknown" };
   }
   const real = await resolveRealPath(executable, env);
   if (!real) return { kind: "unknown" };
-  const curlDir = await realpath3(join8(rawHome, ".opencode", "bin")).catch(() => void 0);
-  if (curlDir && real === join8(curlDir, "opencode")) return { kind: "curl" };
+  const curlDir = await realpath5(join10(rawHome, ".opencode", "bin")).catch(() => void 0);
+  if (curlDir && real === join10(curlDir, "opencode")) return { kind: "curl" };
   return opencodeInstallAt(real, home);
 }
 function stableVersion(value) {
@@ -9432,9 +9489,19 @@ var HERMES_MANAGED_UPDATE = {
   nixos: "your NixOS configuration",
   "home-manager": "your Home Manager configuration"
 };
-async function defaultResolveCodexInstall(executable, env) {
-  const cask = await resolveHomebrewCask(executable, env);
-  return cask?.cask === "codex" ? { kind: "homebrew", ...cask } : { kind: "other" };
+async function defaultFetchRedirect(url, options) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), options.timeoutMs);
+  try {
+    const response = await fetch(url, {
+      method: "HEAD",
+      redirect: "manual",
+      signal: controller.signal
+    });
+    return response.headers.get("location");
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 async function defaultFetchText(url, options) {
   const controller = new AbortController();
@@ -9610,10 +9677,11 @@ var CODEX_UNKNOWN_UPDATE_ACTION = "manual or unknown";
 function createProviderUpdateService(config = {}, deps = {}) {
   const runCommand = deps.runCommand ?? execCli;
   const fetchText = deps.fetchText ?? defaultFetchText;
+  const fetchRedirect = deps.fetchRedirect ?? defaultFetchRedirect;
   const now = deps.now ?? (() => /* @__PURE__ */ new Date());
   const baseEnv = config.env ?? process.env;
   const claudeInstall = deps.resolveClaudeInstall ?? resolveClaudeInstall;
-  const codexInstall = deps.resolveCodexInstall ?? defaultResolveCodexInstall;
+  const codexInstall = deps.resolveCodexInstall ?? resolveCodexInstall;
   const agyInstall = deps.resolveAgyInstall ?? resolveAgyInstall;
   const opencodeInstall = deps.resolveOpencodeInstall ?? resolveOpencodeInstall;
   const brewQueue = createBrewQueue();
@@ -9656,9 +9724,51 @@ function createProviderUpdateService(config = {}, deps = {}) {
     }
     return parseVersion2(combinedOutput(command.stdout, command.stderr)) ?? unknownStatus(provider, checkedAt, "version_unavailable");
   }
+  async function latestCodex(install) {
+    switch (install.kind) {
+      case "homebrew":
+        return latestFrom(homebrewCaskApiUrl(install.cask), jsonVersion);
+      case "standalone":
+        try {
+          const location = await fetchRedirect(CODEX_GITHUB_LATEST_URL, { timeoutMs: CHECK_TIMEOUT_MS });
+          const tag = location ? parseCodexReleaseTag(location) : null;
+          return tag ? parseVersion2(tag) : null;
+        } catch {
+          return null;
+        }
+      case "npm":
+      case "bun":
+      case "pnpm":
+        return latestFrom(CODEX_NPM_LATEST_URL, jsonVersion);
+    }
+  }
+  function compared(provider, installed, latest, channel, checkedAt) {
+    if (!latest) {
+      return {
+        ...unknownStatus(provider, checkedAt, "version_unavailable", installed.version),
+        channel
+      };
+    }
+    return statusFromVersions({ provider, installed, latest, channel, checkedAt });
+  }
   async function checkClaude(checkedAt) {
     const executable = executableFor("claude");
     const env = childEnv("claude", baseEnv);
+    const fast = await resolved(() => claudeInstall(executable, env, null), { kind: "unknown" });
+    if (fast.kind === "other") {
+      const installed2 = await installedVersion("claude", executable, env, checkedAt);
+      if ("state" in installed2) return installed2;
+      return unknownStatus("claude", checkedAt, "unsupported_installation", installed2.version);
+    }
+    if (fast.kind === "homebrew") {
+      const installedPromise = installedVersion("claude", executable, env, checkedAt);
+      const latestPromise = latestClaude(fast, fast.channel);
+      const installed2 = await installedPromise;
+      if ("state" in installed2) return installed2;
+      return compared("claude", installed2, await latestPromise, fast.channel, checkedAt);
+    }
+    const speculativeLatest = fast.kind === "unknown" && fast.likelyNative === true;
+    const prefetchedLatestPromise = speculativeLatest ? latestFrom(`${CLAUDE_RELEASE_BASE_URL}/latest`, parseVersion2) : null;
     const [installed, doctorResult] = await Promise.all([
       installedVersion("claude", executable, env, checkedAt),
       settle(runCommand(executable, ["doctor"], { env, timeoutMs: CHECK_TIMEOUT_MS }))
@@ -9676,24 +9786,20 @@ function createProviderUpdateService(config = {}, deps = {}) {
     if (!channel) {
       return unknownStatus("claude", checkedAt, "version_unavailable", installed.version);
     }
-    const latest = await latestClaude(install, channel);
-    if (!latest) {
-      return {
-        ...unknownStatus("claude", checkedAt, "version_unavailable", installed.version),
-        channel
-      };
-    }
-    return statusFromVersions({
-      provider: "claude",
-      installed,
-      latest,
-      channel,
-      checkedAt
-    });
+    const latest = install.kind === "native" && channel === "latest" && prefetchedLatestPromise ? await prefetchedLatestPromise : await latestClaude(install, channel);
+    return compared("claude", installed, latest, channel, checkedAt);
   }
   async function checkCodex(checkedAt) {
     const executable = executableFor("codex");
     const env = childEnv("codex", baseEnv);
+    const install = await resolved(() => codexInstall(executable, env), { kind: "other" });
+    if (install.kind !== "other") {
+      const installedPromise = installedVersion("codex", executable, env, checkedAt);
+      const latestPromise = latestCodex(install);
+      const installed2 = await installedPromise;
+      if ("state" in installed2) return installed2;
+      return compared("codex", installed2, await latestPromise, null, checkedAt);
+    }
     const [installed, doctorResult] = await Promise.all([
       installedVersion("codex", executable, env, checkedAt),
       settle(runCommand(executable, ["doctor", "--json"], { env, timeoutMs: CODEX_DOCTOR_TIMEOUT_MS }))
@@ -9702,46 +9808,36 @@ function createProviderUpdateService(config = {}, deps = {}) {
     if (!doctorResult.ok) {
       return unknownStatus("codex", checkedAt, "check_failed", installed.version);
     }
-    const { latest: doctorLatest, updateAction } = parseCodexDoctor(doctorResult.value.stdout);
+    const { latest, updateAction } = parseCodexDoctor(doctorResult.value.stdout);
     if (updateAction === CODEX_UNKNOWN_UPDATE_ACTION) {
       return unknownStatus("codex", checkedAt, "unsupported_installation", installed.version);
     }
-    const install = await resolved(() => codexInstall(executable, env), { kind: "other" });
-    const latest = install.kind === "homebrew" ? await latestFrom(homebrewCaskApiUrl(install.cask), jsonVersion) : doctorLatest;
-    if (!latest) {
-      return unknownStatus("codex", checkedAt, "version_unavailable", installed.version);
+    return compared("codex", installed, latest, null, checkedAt);
+  }
+  async function latestAgy(install) {
+    if (install.kind === "homebrew") {
+      return latestFrom(homebrewCaskApiUrl(install.cask), jsonVersion);
     }
-    return statusFromVersions({
-      provider: "codex",
-      installed,
-      latest,
-      channel: null,
-      checkedAt
-    });
+    const url = agyManifestUrl();
+    if (!url) return null;
+    return latestFrom(url, (text3) => {
+      const version2 = parseAgyManifest(text3);
+      return version2 ? parseVersion2(version2) : null;
+    }, AGY_MANIFEST_TIMEOUT_MS);
   }
   async function checkAgy(checkedAt) {
     const executable = executableFor("agy");
     const env = childEnv("agy", baseEnv);
-    const installed = await installedVersion("agy", executable, env, checkedAt);
-    if ("state" in installed) return installed;
     const install = await resolved(() => agyInstall(executable, env), { kind: "unknown" });
-    if (install.kind === "unknown" && process.platform !== "win32") {
+    const unsupported = install.kind === "unknown" && process.platform !== "win32";
+    const installedPromise = installedVersion("agy", executable, env, checkedAt);
+    const latestPromise = unsupported ? null : latestAgy(install);
+    const installed = await installedPromise;
+    if ("state" in installed) return installed;
+    if (unsupported) {
       return unknownStatus("agy", checkedAt, "unsupported_installation", installed.version);
     }
-    let latest = null;
-    if (install.kind === "homebrew") {
-      latest = await latestFrom(homebrewCaskApiUrl(install.cask), jsonVersion);
-    } else {
-      const url = agyManifestUrl();
-      if (url) {
-        latest = await latestFrom(url, (text3) => {
-          const version2 = parseAgyManifest(text3);
-          return version2 ? parseVersion2(version2) : null;
-        }, AGY_MANIFEST_TIMEOUT_MS);
-      }
-    }
-    if (!latest) return unknownStatus("agy", checkedAt, "version_unavailable", installed.version);
-    return statusFromVersions({ provider: "agy", installed, latest, channel: null, checkedAt });
+    return compared("agy", installed, await latestPromise, null, checkedAt);
   }
   async function latestOpencode(install) {
     if (install.kind === "homebrew") {
@@ -9756,18 +9852,15 @@ function createProviderUpdateService(config = {}, deps = {}) {
   async function checkOpencode(checkedAt) {
     const executable = executableFor("opencode");
     const env = childEnv("opencode", baseEnv);
-    const installed = await installedVersion("opencode", executable, env, checkedAt);
-    if ("state" in installed) return installed;
-    if (installed.major !== OPENCODE_MAJOR) {
-      return unknownStatus("opencode", checkedAt, "unsupported_installation", installed.version);
-    }
     const install = await resolved(() => opencodeInstall(executable, env), { kind: "unknown" });
-    if (install.kind === "unknown") {
+    const installedPromise = installedVersion("opencode", executable, env, checkedAt);
+    const latestPromise = install.kind === "unknown" ? null : latestOpencode(install);
+    const installed = await installedPromise;
+    if ("state" in installed) return installed;
+    if (installed.major !== OPENCODE_MAJOR || install.kind === "unknown") {
       return unknownStatus("opencode", checkedAt, "unsupported_installation", installed.version);
     }
-    const latest = await latestOpencode(install);
-    if (!latest) return unknownStatus("opencode", checkedAt, "version_unavailable", installed.version);
-    return statusFromVersions({ provider: "opencode", installed, latest, channel: null, checkedAt });
+    return compared("opencode", installed, await latestPromise, null, checkedAt);
   }
   async function hermesVersion(executable, env, checkedAt) {
     let command;

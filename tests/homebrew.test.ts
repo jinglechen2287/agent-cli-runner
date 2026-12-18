@@ -1,20 +1,11 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   createBrewQueue,
   homebrewCaskApiUrl,
   homebrewCaskAt,
   homebrewFormulaApiUrl,
   homebrewFormulaAt,
-  resolveHomebrewCask,
 } from "../src/homebrew.js";
-
-const dirs: string[] = [];
-afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
 
 describe("homebrewCaskAt", () => {
   it("reads the cask and the brew of an Apple silicon prefix", () => {
@@ -64,24 +55,6 @@ describe("homebrewFormulaAt", () => {
 describe("homebrewCaskApiUrl", () => {
   it("points at the cask API brew itself reads", () => {
     expect(homebrewCaskApiUrl("claude-code@latest")).toBe("https://formulae.brew.sh/api/cask/claude-code@latest.json");
-  });
-});
-
-describe.skipIf(process.platform === "win32")("resolveHomebrewCask", () => {
-  it("follows the PATH symlink into the Caskroom", async () => {
-    const root = mkdtempSync(join(tmpdir(), "brew-cask-"));
-    dirs.push(root);
-    const real = join(root, "Caskroom", "claude-code", "2.1.323", "claude");
-    mkdirSync(join(real, ".."), { recursive: true });
-    writeFileSync(real, "#!/bin/sh\n");
-    chmodSync(real, 0o755);
-    mkdirSync(join(root, "bin"));
-    symlinkSync(real, join(root, "bin", "claude"));
-
-    const found = await resolveHomebrewCask("claude", { PATH: join(root, "bin") });
-    expect(found?.cask).toBe("claude-code");
-    expect(found?.brew.endsWith("/bin/brew")).toBe(true);
-    expect(await resolveHomebrewCask("claude", { PATH: join(root, "nothing") })).toBeNull();
   });
 });
 

@@ -4,7 +4,11 @@
  * detection calls a bun, pnpm or yarn global install `npm-global`, and `claude
  * update` would then run npm and leave that copy untouched.
  */
+import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { homebrewCaskAt, resolveRealPath } from "./homebrew.js";
+import { nonNpmGlobalManagerAt } from "./npm-global.js";
 
 export type ClaudeChannel = "stable" | "latest";
 
@@ -17,7 +21,7 @@ export type ClaudeInstall =
   | { kind: "homebrew"; cask: string; brew: string; channel: ClaudeChannel }
   /** Something only its own manager can update. */
   | { kind: "other"; manager: string }
-  | { kind: "unknown" };
+  | { kind: "unknown"; likelyNative?: true };
 
 export interface ClaudeDoctor {
   /** The installation type doctor reports as running, e.g. `native`, `npm-global`, `package-manager`. */
@@ -58,11 +62,10 @@ export function parseClaudeDoctor(output: string): ClaudeDoctor | null {
 
 /** The global package directories of managers `claude update` doesn't drive. */
 function globalPackageManager(path: string): string | null {
-  // Windows paths from doctor use backslashes, and Yarn's Windows folder is capitalised.
-  const normalized = path.replaceAll("\\", "/").toLowerCase();
-  if (normalized.includes("/.bun/install/global/")) return "bun";
-  if (normalized.includes("/.pnpm/") || normalized.includes("/pnpm/global/")) return "pnpm";
-  if (normalized.includes("/yarn/global/") || normalized.includes("/yarn/data/global/")) return "yarn";
+  const manager = nonNpmGlobalManagerAt(path);
+  if (manager) return manager;
+  // pnpm's store can also appear behind a shell shim without `/pnpm/global/`.
+  if (path.replaceAll("\\", "/").toLowerCase().includes("/.pnpm/")) return "pnpm";
   return null;
 }
 
@@ -108,12 +111,26 @@ export function classifyClaudeInstall(realPath: string | null, doctor: ClaudeDoc
   }
 }
 
-/** How the Claude Code on PATH was installed. `doctorOutput` is null when doctor couldn't be run. */
+/** Whether `realPath` sits under `<home>/.local/share/claude/versions/`, the layout Claude Code's native installer uses. */
+async function isNativeClaudePath(realPath: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const rawHome = env.HOME ?? env.USERPROFILE ?? homedir();
+  const versionsDir = await realpath(join(rawHome, ".local", "share", "claude", "versions")).catch(() => undefined);
+  if (!versionsDir) return false;
+  const normalizedReal = realPath.replaceAll("\\", "/");
+  const normalizedDir = versionsDir.replaceAll("\\", "/").replace(/\/+$/, "");
+  return normalizedReal.startsWith(`${normalizedDir}/`);
+}
+
+/** How the Claude Code on PATH was installed. `doctorOutput` is null when `claude doctor` has not run yet or could not be run; return `unknown` unless the binary's path alone settles the install. */
 export async function resolveClaudeInstall(
   executable: string,
   env: NodeJS.ProcessEnv,
   doctorOutput: string | null,
 ): Promise<ClaudeInstall> {
   const realPath = await resolveRealPath(executable, env);
-  return classifyClaudeInstall(realPath, doctorOutput === null ? null : parseClaudeDoctor(doctorOutput));
+  const classified = classifyClaudeInstall(realPath, doctorOutput === null ? null : parseClaudeDoctor(doctorOutput));
+  if (doctorOutput === null && classified.kind === "unknown" && realPath && await isNativeClaudePath(realPath, env)) {
+    return { kind: "unknown", likelyNative: true };
+  }
+  return classified;
 }

@@ -1610,6 +1610,19 @@ type ClaudeInstall =
     manager: string;
 } | {
     kind: "unknown";
+    likelyNative?: true;
+};
+
+type CodexInstall = {
+    kind: "homebrew";
+    cask: string;
+    brew: string;
+} | {
+    kind: "standalone";
+} | {
+    kind: "npm" | "bun" | "pnpm";
+} | {
+    kind: "other";
 };
 
 /** The install methods `opencode upgrade --method` takes that this library
@@ -1686,24 +1699,22 @@ interface ProviderUpdateFetchOptions {
 interface ProviderUpdateServiceDeps {
     runCommand?: (executable: string, args: readonly string[], options: ProviderUpdateCommandOptions) => Promise<ProviderUpdateCommandResult>;
     fetchText?: (url: string, options: ProviderUpdateFetchOptions) => Promise<string>;
+    /** Resolve a URL's redirect target without downloading its body (used for GitHub latest-release tags). */
+    fetchRedirect?: (url: string, options: ProviderUpdateFetchOptions) => Promise<string | null>;
     now?: () => Date;
     /** How the Claude Code at this path was installed. `doctorOutput` is null
-     * when `claude doctor` could not be run. */
+     * when `claude doctor` has not run yet or could not be run. A check may call
+     * this twice (once with null before doctor, then with doctor's output);
+     * return `unknown` for null unless the path alone settles the install. */
     resolveClaudeInstall?: (executable: string, env: NodeJS.ProcessEnv, doctorOutput: string | null) => Promise<ClaudeInstall>;
-    /** Whether the Codex at this path is a Homebrew cask, which brew upgrades directly. */
+    /** How the Codex at this path was installed (Homebrew cask, standalone installer, npm/bun/pnpm global, or other). */
     resolveCodexInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<CodexInstall>;
     /** How the agy at this path was installed. */
     resolveAgyInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<AgyInstall>;
     /** How the OpenCode at this path was installed. */
     resolveOpencodeInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<OpencodeInstall>;
 }
-type CodexInstall = {
-    kind: "homebrew";
-    cask: string;
-    brew: string;
-} | {
-    kind: "other";
-};
+
 declare function createProviderUpdateService(config?: ProviderUpdateServiceConfig, deps?: ProviderUpdateServiceDeps): ProviderUpdateService;
 
 /**

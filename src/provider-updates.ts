@@ -1,6 +1,13 @@
 import { agyManifestUrl, parseAgyManifest, resolveAgyInstall, type AgyInstall } from "./agy-release.js";
 import { resolveClaudeInstall, type ClaudeChannel, type ClaudeInstall } from "./claude-install.js";
-import { createBrewQueue, homebrewCaskApiUrl, homebrewFormulaApiUrl, resolveHomebrewCask } from "./homebrew.js";
+import {
+  CODEX_GITHUB_LATEST_URL,
+  CODEX_NPM_LATEST_URL,
+  parseCodexReleaseTag,
+  resolveCodexInstall,
+  type CodexInstall,
+} from "./codex-install.js";
+import { createBrewQueue, homebrewCaskApiUrl, homebrewFormulaApiUrl } from "./homebrew.js";
 import { errorMessage, isRecord } from "./internal.js";
 import {
   latestOpencode2,
@@ -118,15 +125,19 @@ export interface ProviderUpdateServiceDeps {
     options: ProviderUpdateCommandOptions,
   ) => Promise<ProviderUpdateCommandResult>;
   fetchText?: (url: string, options: ProviderUpdateFetchOptions) => Promise<string>;
+  /** Resolve a URL's redirect target without downloading its body (used for GitHub latest-release tags). */
+  fetchRedirect?: (url: string, options: ProviderUpdateFetchOptions) => Promise<string | null>;
   now?: () => Date;
   /** How the Claude Code at this path was installed. `doctorOutput` is null
-   * when `claude doctor` could not be run. */
+   * when `claude doctor` has not run yet or could not be run. A check may call
+   * this twice (once with null before doctor, then with doctor's output);
+   * return `unknown` for null unless the path alone settles the install. */
   resolveClaudeInstall?: (
     executable: string,
     env: NodeJS.ProcessEnv,
     doctorOutput: string | null,
   ) => Promise<ClaudeInstall>;
-  /** Whether the Codex at this path is a Homebrew cask, which brew upgrades directly. */
+  /** How the Codex at this path was installed (Homebrew cask, standalone installer, npm/bun/pnpm global, or other). */
   resolveCodexInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<CodexInstall>;
   /** How the agy at this path was installed. */
   resolveAgyInstall?: (executable: string, env: NodeJS.ProcessEnv) => Promise<AgyInstall>;
@@ -144,13 +155,24 @@ const HERMES_MANAGED_UPDATE: Readonly<Record<string, string>> = {
   "home-manager": "your Home Manager configuration",
 };
 
-export type CodexInstall =
-  | { kind: "homebrew"; cask: string; brew: string }
-  | { kind: "other" };
+export type { CodexInstall } from "./codex-install.js";
 
-async function defaultResolveCodexInstall(executable: string, env: NodeJS.ProcessEnv): Promise<CodexInstall> {
-  const cask = await resolveHomebrewCask(executable, env);
-  return cask?.cask === "codex" ? { kind: "homebrew", ...cask } : { kind: "other" };
+async function defaultFetchRedirect(
+  url: string,
+  options: ProviderUpdateFetchOptions,
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), options.timeoutMs);
+  try {
+    const response = await fetch(url, {
+      method: "HEAD",
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    return response.headers.get("location");
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 interface ParsedSemver {
@@ -401,10 +423,11 @@ export function createProviderUpdateService(
 ): ProviderUpdateService {
   const runCommand = deps.runCommand ?? execCli;
   const fetchText = deps.fetchText ?? defaultFetchText;
+  const fetchRedirect = deps.fetchRedirect ?? defaultFetchRedirect;
   const now = deps.now ?? (() => new Date());
   const baseEnv = config.env ?? process.env;
   const claudeInstall = deps.resolveClaudeInstall ?? resolveClaudeInstall;
-  const codexInstall = deps.resolveCodexInstall ?? defaultResolveCodexInstall;
+  const codexInstall = deps.resolveCodexInstall ?? resolveCodexInstall;
   const agyInstall = deps.resolveAgyInstall ?? resolveAgyInstall;
   const opencodeInstall = deps.resolveOpencodeInstall ?? resolveOpencodeInstall;
   const brewQueue = createBrewQueue();
@@ -467,12 +490,68 @@ export function createProviderUpdateService(
       ?? unknownStatus(provider, checkedAt, "version_unavailable");
   }
 
+  async function latestCodex(
+    install: Exclude<CodexInstall, { kind: "other" }>,
+  ): Promise<ParsedSemver | null> {
+    switch (install.kind) {
+      case "homebrew":
+        return latestFrom(homebrewCaskApiUrl(install.cask), jsonVersion);
+      case "standalone":
+        try {
+          const location = await fetchRedirect(CODEX_GITHUB_LATEST_URL, { timeoutMs: CHECK_TIMEOUT_MS });
+          const tag = location ? parseCodexReleaseTag(location) : null;
+          return tag ? parseVersion(tag) : null;
+        } catch {
+          return null;
+        }
+      case "npm":
+      case "bun":
+      case "pnpm":
+        return latestFrom(CODEX_NPM_LATEST_URL, jsonVersion);
+    }
+  }
+
+  function compared(
+    provider: ProviderUpdateProvider,
+    installed: ParsedSemver,
+    latest: ParsedSemver | null,
+    channel: "stable" | "latest" | null,
+    checkedAt: string,
+  ): ProviderUpdateStatus {
+    if (!latest) {
+      return {
+        ...unknownStatus(provider, checkedAt, "version_unavailable", installed.version),
+        channel,
+      };
+    }
+    return statusFromVersions({ provider, installed, latest, channel, checkedAt });
+  }
+
   async function checkClaude(checkedAt: string): Promise<ProviderUpdateStatus> {
     const executable = executableFor("claude");
     const env = childEnv("claude", baseEnv);
+    const fast = await resolved<ClaudeInstall>(() => claudeInstall(executable, env, null), { kind: "unknown" });
+    if (fast.kind === "other") {
+      const installed = await installedVersion("claude", executable, env, checkedAt);
+      if ("state" in installed) return installed;
+      return unknownStatus("claude", checkedAt, "unsupported_installation", installed.version);
+    }
+    if (fast.kind === "homebrew") {
+      const installedPromise = installedVersion("claude", executable, env, checkedAt);
+      const latestPromise = latestClaude(fast, fast.channel);
+      const installed = await installedPromise;
+      if ("state" in installed) return installed;
+      return compared("claude", installed, await latestPromise, fast.channel, checkedAt);
+    }
     // Independent spawns, so run them concurrently — serializing two CLI cold
     // starts roughly doubles every check's latency. The doctor result is only
-    // consulted once --version confirms the CLI is installed.
+    // consulted once --version confirms the CLI is installed. When the binary
+    // sits in Claude's native versions folder, speculatively fetch the default
+    // `latest` channel alongside doctor and await it only if doctor confirms.
+    const speculativeLatest = fast.kind === "unknown" && fast.likelyNative === true;
+    const prefetchedLatestPromise = speculativeLatest
+      ? latestFrom(`${CLAUDE_RELEASE_BASE_URL}/latest`, parseVersion)
+      : null;
     const [installed, doctorResult] = await Promise.all([
       installedVersion("claude", executable, env, checkedAt),
       settle(runCommand(executable, ["doctor"], { env, timeoutMs: CHECK_TIMEOUT_MS })),
@@ -494,25 +573,23 @@ export function createProviderUpdateService(
     if (!channel) {
       return unknownStatus("claude", checkedAt, "version_unavailable", installed.version);
     }
-    const latest = await latestClaude(install, channel);
-    if (!latest) {
-      return {
-        ...unknownStatus("claude", checkedAt, "version_unavailable", installed.version),
-        channel,
-      };
-    }
-    return statusFromVersions({
-      provider: "claude",
-      installed,
-      latest,
-      channel,
-      checkedAt,
-    });
+    const latest = install.kind === "native" && channel === "latest" && prefetchedLatestPromise
+      ? await prefetchedLatestPromise
+      : await latestClaude(install, channel);
+    return compared("claude", installed, latest, channel, checkedAt);
   }
 
   async function checkCodex(checkedAt: string): Promise<ProviderUpdateStatus> {
     const executable = executableFor("codex");
     const env = childEnv("codex", baseEnv);
+    const install = await resolved<CodexInstall>(() => codexInstall(executable, env), { kind: "other" });
+    if (install.kind !== "other") {
+      const installedPromise = installedVersion("codex", executable, env, checkedAt);
+      const latestPromise = latestCodex(install);
+      const installed = await installedPromise;
+      if ("state" in installed) return installed;
+      return compared("codex", installed, await latestPromise, null, checkedAt);
+    }
     const [installed, doctorResult] = await Promise.all([
       installedVersion("codex", executable, env, checkedAt),
       settle(runCommand(executable, ["doctor", "--json"], { env, timeoutMs: CODEX_DOCTOR_TIMEOUT_MS })),
@@ -521,26 +598,24 @@ export function createProviderUpdateService(
     if (!doctorResult.ok) {
       return unknownStatus("codex", checkedAt, "check_failed", installed.version);
     }
-    const { latest: doctorLatest, updateAction } = parseCodexDoctor(doctorResult.value.stdout);
+    const { latest, updateAction } = parseCodexDoctor(doctorResult.value.stdout);
     // `codex update` has nothing to run for an install Codex can't place.
     if (updateAction === CODEX_UNKNOWN_UPDATE_ACTION) {
       return unknownStatus("codex", checkedAt, "unsupported_installation", installed.version);
     }
-    // A cask is upgraded by brew, so it is offered only the version the cask has.
-    const install = await resolved<CodexInstall>(() => codexInstall(executable, env), { kind: "other" });
-    const latest = install.kind === "homebrew"
-      ? await latestFrom(homebrewCaskApiUrl(install.cask), jsonVersion)
-      : doctorLatest;
-    if (!latest) {
-      return unknownStatus("codex", checkedAt, "version_unavailable", installed.version);
+    return compared("codex", installed, latest, null, checkedAt);
+  }
+
+  async function latestAgy(install: AgyInstall): Promise<ParsedSemver | null> {
+    if (install.kind === "homebrew") {
+      return latestFrom(homebrewCaskApiUrl(install.cask), jsonVersion);
     }
-    return statusFromVersions({
-      provider: "codex",
-      installed,
-      latest,
-      channel: null,
-      checkedAt,
-    });
+    const url = agyManifestUrl();
+    if (!url) return null;
+    return latestFrom(url, (text) => {
+      const version = parseAgyManifest(text);
+      return version ? parseVersion(version) : null;
+    }, AGY_MANIFEST_TIMEOUT_MS);
   }
 
   /** agy publishes one release line through its auto-updater manifest. A
@@ -549,27 +624,17 @@ export function createProviderUpdateService(
   async function checkAgy(checkedAt: string): Promise<ProviderUpdateStatus> {
     const executable = executableFor("agy");
     const env = childEnv("agy", baseEnv);
-    const installed = await installedVersion("agy", executable, env, checkedAt);
-    if ("state" in installed) return installed;
     const install = await resolved<AgyInstall>(() => agyInstall(executable, env), { kind: "unknown" });
     // apply refuses an install it can't vouch for, so offering it an update would only fail. Windows installs can't be placed at all, so they keep the manifest comparison for their status.
-    if (install.kind === "unknown" && process.platform !== "win32") {
+    const unsupported = install.kind === "unknown" && process.platform !== "win32";
+    const installedPromise = installedVersion("agy", executable, env, checkedAt);
+    const latestPromise = unsupported ? null : latestAgy(install);
+    const installed = await installedPromise;
+    if ("state" in installed) return installed;
+    if (unsupported) {
       return unknownStatus("agy", checkedAt, "unsupported_installation", installed.version);
     }
-    let latest: ParsedSemver | null = null;
-    if (install.kind === "homebrew") {
-      latest = await latestFrom(homebrewCaskApiUrl(install.cask), jsonVersion);
-    } else {
-      const url = agyManifestUrl();
-      if (url) {
-        latest = await latestFrom(url, (text) => {
-          const version = parseAgyManifest(text);
-          return version ? parseVersion(version) : null;
-        }, AGY_MANIFEST_TIMEOUT_MS);
-      }
-    }
-    if (!latest) return unknownStatus("agy", checkedAt, "version_unavailable", installed.version);
-    return statusFromVersions({ provider: "agy", installed, latest, channel: null, checkedAt });
+    return compared("agy", installed, await latestPromise!, null, checkedAt);
   }
 
   /** The newest OpenCode 2.x an install can take: the formula's version for
@@ -589,18 +654,15 @@ export function createProviderUpdateService(
   async function checkOpencode(checkedAt: string): Promise<ProviderUpdateStatus> {
     const executable = executableFor("opencode");
     const env = childEnv("opencode", baseEnv);
-    const installed = await installedVersion("opencode", executable, env, checkedAt);
-    if ("state" in installed) return installed;
-    if (installed.major !== OPENCODE_MAJOR) {
-      return unknownStatus("opencode", checkedAt, "unsupported_installation", installed.version);
-    }
     const install = await resolved<OpencodeInstall>(() => opencodeInstall(executable, env), { kind: "unknown" });
-    if (install.kind === "unknown") {
+    const installedPromise = installedVersion("opencode", executable, env, checkedAt);
+    const latestPromise = install.kind === "unknown" ? null : latestOpencode(install);
+    const installed = await installedPromise;
+    if ("state" in installed) return installed;
+    if (installed.major !== OPENCODE_MAJOR || install.kind === "unknown") {
       return unknownStatus("opencode", checkedAt, "unsupported_installation", installed.version);
     }
-    const latest = await latestOpencode(install);
-    if (!latest) return unknownStatus("opencode", checkedAt, "version_unavailable", installed.version);
-    return statusFromVersions({ provider: "opencode", installed, latest, channel: null, checkedAt });
+    return compared("opencode", installed, await latestPromise!, null, checkedAt);
   }
 
   /** Hermes's version, from `hermes acp --version`'s bare number. */

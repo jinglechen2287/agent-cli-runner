@@ -46,12 +46,6 @@ export async function resolveRealPath(executable: string, env: NodeJS.ProcessEnv
   return realpath(found).catch(() => null);
 }
 
-/** The cask the executable on PATH came from, or null when Homebrew didn't install it. */
-export async function resolveHomebrewCask(executable: string, env: NodeJS.ProcessEnv): Promise<HomebrewCask | null> {
-  const real = await resolveRealPath(executable, env);
-  return real ? homebrewCaskAt(real) : null;
-}
-
 /** The cask's entry in the API brew itself reads, so its version is one `brew upgrade` can install. */
 export function homebrewCaskApiUrl(cask: string): string {
   return `https://formulae.brew.sh/api/cask/${cask}.json`;

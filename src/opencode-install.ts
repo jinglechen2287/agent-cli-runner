@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { homebrewFormulaAt, resolveRealPath } from "./homebrew.js";
 import { isRecord } from "./internal.js";
+import { globalNpmManagerAt } from "./npm-global.js";
 import { resolveExecutable } from "./process.js";
 
 /** The install methods `opencode upgrade --method` takes that this library
@@ -27,19 +28,10 @@ export function opencodeInstallAt(real: string, home: string): OpencodeInstall {
   if (formula) return formula.formula === "opencode" ? { kind: "homebrew", ...formula } : { kind: "unknown" };
   const path = real.replaceAll("\\", "/");
   if (path === `${home.replaceAll("\\", "/")}/.opencode/bin/opencode`) return { kind: "curl" };
-  const pkg = `/node_modules/${OPENCODE_NPM_PACKAGE}/`;
-  if (!path.includes(pkg)) return { kind: "unknown" };
   // Only a manager's global folder: `opencode upgrade --method` upgrades the
   // global copy, so a project's own node_modules is left to its project.
-  if (path.includes(`/.bun/install/global${pkg}`)) return { kind: "bun" };
-  if (/\/pnpm\/global\//.test(path)) return { kind: "pnpm" };
-  if (path.includes(`/yarn/global${pkg}`)) return { kind: "yarn" };
-  // npm's global root is `<prefix>/lib/node_modules` (`<prefix>/node_modules`
-  // under `%APPDATA%\npm` on Windows). Telling it from a project that happens
-  // to sit in a folder named `lib` would mean asking npm for its prefix; the
-  // folder names are taken as they are.
-  if (path.includes(`/lib${pkg}`) || path.includes(`/npm${pkg}`)) return { kind: "npm" };
-  return { kind: "unknown" };
+  const manager = globalNpmManagerAt(path, OPENCODE_NPM_PACKAGE);
+  return manager ? { kind: manager } : { kind: "unknown" };
 }
 
 const isDirectory = (path: string) => stat(path).then((info) => info.isDirectory(), () => false);

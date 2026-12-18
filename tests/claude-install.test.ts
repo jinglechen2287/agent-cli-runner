@@ -184,4 +184,36 @@ describe.skipIf(process.platform === "win32")("resolveClaudeInstall", () => {
       channel: "latest",
     });
   });
+
+  it("marks binaries under ~/.local/share/claude/versions/ as likelyNative when doctorOutput is null", async () => {
+    const root = mkdtempSync(join(tmpdir(), "claude-native-"));
+    dirs.push(root);
+    const flat = join(root, ".local", "share", "claude", "versions", "2.1.353");
+    const bundled = join(root, ".local", "share", "claude", "versions", "bundles", "2.1.353@abc", "claude.app", "Contents", "MacOS", "claude");
+    const other = join(root, "other", "claude");
+    for (const file of [flat, bundled, other]) {
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, "#!/bin/sh\n");
+      chmodSync(file, 0o755);
+    }
+    const binA = join(root, "bin-a");
+    const binB = join(root, "bin-b");
+    const binC = join(root, "bin-c");
+    for (const [dir, target] of [[binA, flat], [binB, bundled], [binC, other]] as const) {
+      mkdirSync(dir, { recursive: true });
+      symlinkSync(target, join(dir, "claude"));
+    }
+
+    await expect(resolveClaudeInstall("claude", { PATH: binA, HOME: root }, null)).resolves.toEqual({
+      kind: "unknown",
+      likelyNative: true,
+    });
+    await expect(resolveClaudeInstall("claude", { PATH: binB, HOME: root }, null)).resolves.toEqual({
+      kind: "unknown",
+      likelyNative: true,
+    });
+    await expect(resolveClaudeInstall("claude", { PATH: binC, HOME: root }, null)).resolves.toEqual({
+      kind: "unknown",
+    });
+  });
 });

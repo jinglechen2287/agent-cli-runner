@@ -1424,3 +1424,281 @@ describe("Hermes updates", () => {
     await expect(createProviderUpdateService({}, missing).apply("hermes")).resolves.toMatchObject({ ok: false, reason: "cli_not_found" });
   });
 });
+
+describe("fast provider update paths", () => {
+  it("skips codex doctor for Homebrew Codex and fetches the cask in parallel with --version", async () => {
+    let fetchStarted = false;
+    let releaseVersion!: () => void;
+    const versionGate = new Promise<void>((resolve) => { releaseVersion = resolve; });
+    const deps: ProviderUpdateServiceDeps = {
+      ...makeDeps({}, {
+        "https://formulae.brew.sh/api/cask/codex.json": JSON.stringify({ version: "0.180.0" }),
+      }),
+      runCommand: vi.fn(async (_executable, args) => {
+        if (args[0] === "--version") {
+          await versionGate;
+          return result("codex-cli 0.179.0");
+        }
+        throw new Error(`Unexpected command: ${args.join(" ")}`);
+      }),
+      fetchText: vi.fn(async (url) => {
+        fetchStarted = true;
+        releaseVersion();
+        expect(url).toBe("https://formulae.brew.sh/api/cask/codex.json");
+        return JSON.stringify({ version: "0.180.0" });
+      }),
+      resolveCodexInstall: vi.fn(async () => ({ kind: "homebrew" as const, cask: "codex", brew: "/opt/homebrew/bin/brew" })),
+    };
+
+    await expect(createProviderUpdateService({}, deps).check("codex")).resolves.toMatchObject({
+      state: "update_available",
+      installedVersion: "0.179.0",
+      latestVersion: "0.180.0",
+    });
+    expect(fetchStarted).toBe(true);
+    expect(commandsRun(deps)).toEqual(["codex --version"]);
+  });
+
+  it("skips codex doctor for standalone Codex and resolves the GitHub latest-release redirect", async () => {
+    let redirectStarted = false;
+    let releaseVersion!: () => void;
+    const versionGate = new Promise<void>((resolve) => { releaseVersion = resolve; });
+    const deps: ProviderUpdateServiceDeps = {
+      ...makeDeps({}),
+      runCommand: vi.fn(async (_executable, args) => {
+        if (args[0] === "--version") {
+          await versionGate;
+          return result("codex-cli 0.179.0");
+        }
+        throw new Error(`Unexpected command: ${args.join(" ")}`);
+      }),
+      fetchRedirect: vi.fn(async (url) => {
+        redirectStarted = true;
+        releaseVersion();
+        expect(url).toBe("https://github.com/openai/codex/releases/latest");
+        return "https://github.com/openai/codex/releases/tag/rust-v0.180.0";
+      }),
+      resolveCodexInstall: vi.fn(async () => ({ kind: "standalone" as const })),
+    };
+
+    await expect(createProviderUpdateService({}, deps).check("codex")).resolves.toMatchObject({
+      state: "update_available",
+      installedVersion: "0.179.0",
+      latestVersion: "0.180.0",
+    });
+    expect(redirectStarted).toBe(true);
+    expect(commandsRun(deps)).toEqual(["codex --version"]);
+  });
+
+  it.each(["npm", "bun", "pnpm"] as const)("skips codex doctor for %s global Codex and checks npm latest", async (kind) => {
+    const deps: ProviderUpdateServiceDeps = {
+      ...makeDeps(
+        { "codex --version": result("codex-cli 0.179.0") },
+        { "https://registry.npmjs.org/@openai/codex/latest": JSON.stringify({ version: "0.179.0" }) },
+      ),
+      resolveCodexInstall: vi.fn(async () => ({ kind })),
+    };
+
+    await expect(createProviderUpdateService({}, deps).check("codex")).resolves.toMatchObject({
+      state: "current",
+      installedVersion: "0.179.0",
+      latestVersion: "0.179.0",
+    });
+    expect(commandsRun(deps)).toEqual(["codex --version"]);
+  });
+
+  it("reports not_installed when a known Codex install disappears before --version runs", async () => {
+    const missing = Object.assign(new Error("spawn codex ENOENT"), { code: "ENOENT" });
+    const deps: ProviderUpdateServiceDeps = {
+      ...makeDeps({ "codex --version": missing }),
+      fetchRedirect: vi.fn(async () => "https://github.com/openai/codex/releases/tag/rust-v0.180.0"),
+      resolveCodexInstall: vi.fn(async () => ({ kind: "standalone" as const })),
+    };
+
+    await expect(createProviderUpdateService({}, deps).check("codex")).resolves.toMatchObject({
+      state: "not_installed",
+      reason: "cli_not_found",
+    });
+  });
+
+  it("skips claude doctor for Homebrew and bun global Claude installs", async () => {
+    const brewDeps: ProviderUpdateServiceDeps = {
+      ...makeDeps(
+        { "claude --version": result("2.1.320 (Claude Code)") },
+        { "https://formulae.brew.sh/api/cask/claude-code.json": JSON.stringify({ version: "2.1.323" }) },
+      ),
+      resolveClaudeInstall: claudeAt("/opt/homebrew/Caskroom/claude-code/2.1.320/claude"),
+    };
+    await expect(createProviderUpdateService({}, brewDeps).check("claude")).resolves.toMatchObject({
+      state: "update_available",
+      latestVersion: "2.1.323",
+      channel: "stable",
+    });
+    expect(commandsRun(brewDeps)).toEqual(["claude --version"]);
+
+    const bunDeps: ProviderUpdateServiceDeps = {
+      ...makeDeps({ "claude --version": result("2.1.320 (Claude Code)") }),
+      resolveClaudeInstall: claudeAt("/Users/u/.bun/install/global/node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
+    };
+    await expect(createProviderUpdateService({}, bunDeps).check("claude")).resolves.toMatchObject({
+      state: "unknown",
+      reason: "unsupported_installation",
+      installedVersion: "2.1.320",
+    });
+    expect(commandsRun(bunDeps)).toEqual(["claude --version"]);
+    expect(bunDeps.fetchText).not.toHaveBeenCalled();
+  });
+
+  it("speculatively fetches Claude latest alongside doctor only when likelyNative is set, and reuses it on latest", async () => {
+    let fetchStartedBeforeDoctorEnded = false;
+    let releaseDoctor!: () => void;
+    const doctorGate = new Promise<void>((resolve) => { releaseDoctor = resolve; });
+    const deps: ProviderUpdateServiceDeps = {
+      ...makeDeps({}),
+      runCommand: vi.fn(async (_executable, args) => {
+        if (args[0] === "--version") return result("2.1.350 (Claude Code)");
+        if (args[0] === "doctor") {
+          await doctorGate;
+          return claudeDoctor("native", "latest");
+        }
+        throw new Error(`Unexpected command: ${args.join(" ")}`);
+      }),
+      fetchText: vi.fn(async (url) => {
+        fetchStartedBeforeDoctorEnded = true;
+        releaseDoctor();
+        expect(url).toBe("https://downloads.claude.ai/claude-code-releases/latest");
+        return "2.1.353\n";
+      }),
+      resolveClaudeInstall: vi.fn(async (_exe, _env, doctorOutput) =>
+        doctorOutput === null
+          ? { kind: "unknown" as const, likelyNative: true as const }
+          : classifyClaudeInstall(null, parseClaudeDoctor(doctorOutput))),
+    };
+
+    await expect(createProviderUpdateService({}, deps).check("claude")).resolves.toMatchObject({
+      state: "update_available",
+      installedVersion: "2.1.350",
+      latestVersion: "2.1.353",
+      channel: "latest",
+    });
+    expect(fetchStartedBeforeDoctorEnded).toBe(true);
+    expect(deps.fetchText).toHaveBeenCalledTimes(1);
+  });
+
+  it("fetches Claude stable if doctor reports stable after a likelyNative speculative latest fetch", async () => {
+    const deps: ProviderUpdateServiceDeps = {
+      ...makeDeps(
+        {
+          "claude --version": result("2.1.340 (Claude Code)"),
+          "claude doctor": claudeDoctor("native", "stable"),
+        },
+        {
+          "https://downloads.claude.ai/claude-code-releases/latest": "2.1.353\n",
+          "https://downloads.claude.ai/claude-code-releases/stable": "2.1.345\n",
+        },
+      ),
+      resolveClaudeInstall: vi.fn(async (_exe, _env, doctorOutput) =>
+        doctorOutput === null
+          ? { kind: "unknown" as const, likelyNative: true as const }
+          : classifyClaudeInstall(null, parseClaudeDoctor(doctorOutput))),
+    };
+
+    await expect(createProviderUpdateService({}, deps).check("claude")).resolves.toMatchObject({
+      state: "update_available",
+      installedVersion: "2.1.340",
+      latestVersion: "2.1.345",
+      channel: "stable",
+    });
+  });
+
+  it("runs agy and opencode --version concurrently with their latest-version fetches", async () => {
+    const agyUrl = agyManifestUrl();
+    if (agyUrl) {
+      let agyFetchStarted = false;
+      let releaseAgy!: () => void;
+      const agyGate = new Promise<void>((resolve) => { releaseAgy = resolve; });
+      const agyDeps: ProviderUpdateServiceDeps = {
+        ...makeDeps({}),
+        runCommand: vi.fn(async (_exe, args) => {
+          expect(args).toEqual(["--version"]);
+          await agyGate;
+          return result("1.6.0");
+        }),
+        fetchText: vi.fn(async (url) => {
+          agyFetchStarted = true;
+          releaseAgy();
+          expect(url).toBe(agyUrl);
+          return JSON.stringify({
+            version: "1.6.1",
+            url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-123/darwin-arm/cli.tar.gz",
+            sha512: "a".repeat(128),
+          });
+        }),
+        resolveAgyInstall: vi.fn(async () => ({ kind: "native" as const })),
+      };
+      await expect(createProviderUpdateService({}, agyDeps).check("agy")).resolves.toMatchObject({
+        state: "update_available",
+        installedVersion: "1.6.0",
+        latestVersion: "1.6.1",
+      });
+      expect(agyFetchStarted).toBe(true);
+    }
+
+    let ocFetchStarted = false;
+    let releaseOc!: () => void;
+    const ocGate = new Promise<void>((resolve) => { releaseOc = resolve; });
+    const ocDeps: ProviderUpdateServiceDeps = {
+      ...makeDeps({}),
+      runCommand: vi.fn(async (_exe, args) => {
+        expect(args).toEqual(["--version"]);
+        await ocGate;
+        return result("2.1.0");
+      }),
+      fetchText: vi.fn(async () => {
+        ocFetchStarted = true;
+        releaseOc();
+        return JSON.stringify({ "dist-tags": { latest: "2.2.0" } });
+      }),
+      resolveOpencodeInstall: vi.fn(async () => ({ kind: "npm" as const })),
+    };
+    await expect(createProviderUpdateService({}, ocDeps).check("opencode")).resolves.toMatchObject({
+      state: "update_available",
+      installedVersion: "2.1.0",
+      latestVersion: "2.2.0",
+    });
+    expect(ocFetchStarted).toBe(true);
+  });
+
+  it("returns terminal version results without waiting on a hanging release lookup", async () => {
+    const never = new Promise<never>(() => {});
+    const missing = Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
+
+    const codexMissing: ProviderUpdateServiceDeps = {
+      ...makeDeps({ "codex --version": missing }),
+      fetchRedirect: vi.fn(() => never),
+      resolveCodexInstall: vi.fn(async () => ({ kind: "standalone" as const })),
+    };
+    await expect(createProviderUpdateService({}, codexMissing).check("codex")).resolves.toMatchObject({
+      state: "not_installed",
+      reason: "cli_not_found",
+    });
+
+    const claudeStable: ProviderUpdateServiceDeps = {
+      ...makeDeps({
+        "claude --version": result("2.1.340 (Claude Code)"),
+        "claude doctor": claudeDoctor("native", "stable"),
+      }),
+      fetchText: vi.fn((url) =>
+        url.endsWith("/stable") ? Promise.resolve("2.1.345\n") : never),
+      resolveClaudeInstall: vi.fn(async (_exe, _env, doctorOutput) =>
+        doctorOutput === null
+          ? { kind: "unknown" as const, likelyNative: true as const }
+          : classifyClaudeInstall(null, parseClaudeDoctor(doctorOutput))),
+    };
+    await expect(createProviderUpdateService({}, claudeStable).check("claude")).resolves.toMatchObject({
+      state: "update_available",
+      latestVersion: "2.1.345",
+      channel: "stable",
+    });
+  });
+});
