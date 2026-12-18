@@ -1239,6 +1239,11 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     quietUntilPrompt = false;
     armPromptAgentCheck();
     const previous = target.outstanding > 1;
+    /** This prompt has its own answer, so no other prompt's answer settles its steer. */
+    const leaveSteers = (): void => {
+      const index = steer ? target.steers.indexOf(steer) : -1;
+      if (index >= 0) target.steers.splice(index, 1);
+    };
     client.request("session/prompt", { sessionId, prompt: blocks }, null).then(
       (response) => {
         target.outstanding -= 1;
@@ -1248,9 +1253,10 @@ async function openSession(context: OpenContext): Promise<AgySession> {
             target.releaseAcked = true;
           }
         }
+        leaveSteers();
         if (steer && !steer.settled) steer.resolve();
-        // The earlier prompt answering means agy took the steer.
-        if (!steer) for (const pending of target.steers.splice(0)) pending.resolve();
+        // agy ends the running prompt, itself a steer or not, when it takes the next one. The steers behind that one wait for their own turn: agy may still refuse them.
+        target.steers.shift()?.resolve();
         if (target.outstanding === 0) {
           clearCommandHoldGrace();
           target.answered = true;
@@ -1261,6 +1267,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       },
       (error: unknown) => {
         target.outstanding -= 1;
+        leaveSteers();
         const failure = agyRequestError(error, "agy prompt failed");
         if (steer) {
           if (!steer.settled) steer.reject(new SteerRejectedError(failure.message));

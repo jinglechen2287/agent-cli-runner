@@ -4063,6 +4063,10 @@ ${prompt}` : prompt
     quietUntilPrompt = false;
     armPromptAgentCheck();
     const previous = target.outstanding > 1;
+    const leaveSteers = () => {
+      const index = steer ? target.steers.indexOf(steer) : -1;
+      if (index >= 0) target.steers.splice(index, 1);
+    };
     client.request("session/prompt", { sessionId, prompt: blocks }, null).then(
       (response) => {
         target.outstanding -= 1;
@@ -4072,8 +4076,9 @@ ${prompt}` : prompt
             target.releaseAcked = true;
           }
         }
+        leaveSteers();
         if (steer && !steer.settled) steer.resolve();
-        if (!steer) for (const pending of target.steers.splice(0)) pending.resolve();
+        target.steers.shift()?.resolve();
         if (target.outstanding === 0) {
           clearCommandHoldGrace();
           target.answered = true;
@@ -4084,6 +4089,7 @@ ${prompt}` : prompt
       },
       (error) => {
         target.outstanding -= 1;
+        leaveSteers();
         const failure = agyRequestError(error, "agy prompt failed");
         if (steer) {
           if (!steer.settled) steer.reject(new SteerRejectedError(failure.message));

@@ -478,6 +478,52 @@ describe("steering", () => {
     await expect(session.steer({ prompt: "late" })).rejects.toBeInstanceOf(SteerRejectedError);
     await session.close();
   });
+
+  it("takes each steer once the prompt before it answers, while the turn goes on", async () => {
+    // As agy does: a new prompt ends the one running, steer or not, and the last one stays open for the rest of the turn.
+    let running: RpcMessage | undefined;
+    const agy = setup({
+      onPrompt(message, fake) {
+        if (running) fake.respond(running.id, { stopReason: "end_turn" });
+        running = message;
+      },
+    });
+    const session = await open(agy);
+    const order: string[] = [];
+    const turn = session.runTurn({ prompt: "start", onAssistantText: (text) => order.push(text) });
+    await vi.waitFor(() => expect(agy.prompts()).toHaveLength(1));
+    for (const prompt of ["first", "second", "third"]) {
+      void session.steer({ prompt }).then(() => order.push(`${prompt} taken`));
+      await tick();
+    }
+    answer("all done")(running!, agy);
+    await turn;
+    expect(order).toEqual(["first taken", "second taken", "third taken", "all done"]);
+    await session.close();
+  });
+
+  it("takes only the next steer when a prompt answers, so a later one can still be refused", async () => {
+    const agy = setup({ onPrompt() {} });
+    const session = await open(agy);
+    const order: string[] = [];
+    const turn = session.runTurn({ prompt: "start" });
+    await vi.waitFor(() => expect(agy.prompts()).toHaveLength(1));
+    for (const prompt of ["first", "second", "third"]) {
+      void session.steer({ prompt }).then(() => order.push(`${prompt} taken`), () => order.push(`${prompt} refused`));
+    }
+    const [start, first, second, third] = agy.prompts();
+    agy.fail(first!.id, { code: -32603, message: "no" });
+    await tick();
+    agy.respond(start!.id, { stopReason: "end_turn" });
+    await tick();
+    expect(order).toEqual(["first refused", "second taken"]);
+    agy.fail(third!.id, { code: -32603, message: "no" });
+    await tick();
+    expect(order).toEqual(["first refused", "second taken", "third refused"]);
+    answer("done")(second!, agy);
+    expect((await turn).text).toBe("done");
+    await session.close();
+  });
 });
 
 function stepReader(step: { index?: number; type: number; text?: string; reachedModel?: boolean } | undefined): AgyStepReader {
