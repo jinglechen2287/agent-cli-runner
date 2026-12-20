@@ -7,7 +7,7 @@ import {
   isRecord,
   isTerminalAgentStatus,
   normalizeSummary,
-  planCompletionSummary,
+  planToolUse,
   planItem,
   toContextWindow,
   toPlanItems,
@@ -235,13 +235,7 @@ function planItems(value: unknown): ToolPlanItem[] | undefined {
 export function planToolInfo(params: Record<string, unknown>, turnId: string): ToolUseInfo | undefined {
   const items = planItems(params.plan);
   if (!items) return undefined;
-  return {
-    callId: `${turnId}:plan`,
-    name: "TodoWrite",
-    summary: planCompletionSummary(items),
-    planItems: items,
-    input: params,
-  };
+  return planToolUse(`${turnId}:plan`, items, params);
 }
 
 function backgroundStatus(value: unknown): BackgroundAgentStatus | undefined {

@@ -5,7 +5,7 @@
  */
 import {
   isRecord,
-  planCompletionSummary,
+  planToolUse,
   planItem,
   toPlanItems,
   toTokenCount,
@@ -95,13 +95,7 @@ export function acpToolResult(
 export function acpPlanToolUse(sessionId: string, update: Record<string, unknown>): ToolUseInfo | undefined {
   const planItems = toPlanItems(update.entries, (entry) => planItem(entry.content, entry.status));
   if (!planItems) return undefined;
-  return {
-    callId: `${sessionId}:plan`,
-    name: "TodoWrite",
-    summary: planCompletionSummary(planItems),
-    planItems,
-    input: { entries: update.entries },
-  };
+  return planToolUse(`${sessionId}:plan`, planItems, { entries: update.entries });
 }
 
 /** A `usage_update` as a context-usage snapshot: occupancy and window only,
@@ -166,4 +160,15 @@ export function permissionOptions(value: unknown): AcpPermissionOption[] {
       ...(typeof option.kind === "string" ? { kind: option.kind } : {}),
     }];
   });
+}
+
+/** Do not let an ambiguous or malformed name masquerade as a different server's tool. */
+export function mcpToolName(server: unknown, tool: unknown): string | undefined {
+  const part = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(value) && !value.includes("__");
+  return part(server) && part(tool) && !server.endsWith("_") && !tool.startsWith("_") ? `mcp__${server}__${tool}` : undefined;
+}
+
+export function acpPaths(call: AcpToolCall, extra: unknown[] = []): string[] {
+  const paths = [...(call.locations ?? []).map(location => location.path), ...extra];
+  return [...new Set(paths.filter((path): path is string => typeof path === "string" && !!path.trim()))];
 }

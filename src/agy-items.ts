@@ -5,6 +5,8 @@
  * rules follow T3 Code's agy adapter.
  */
 import {
+  acpPaths,
+  mcpToolName,
   acpFinalUsage,
   acpPlanToolUse,
   acpToolResult,
@@ -16,7 +18,7 @@ import {
   type AcpPermissionOption,
   type AcpToolCall,
 } from "./acp-items.js";
-import { isRecord, normalizeSummary } from "./internal.js";
+import { isRecord, normalizeSummary, planItem, toPlanItems, planToolUse } from "./internal.js";
 import type { ToolResultInfo, ToolUseInfo } from "./types.js";
 import type { TokenUsage } from "./usage.js";
 
@@ -106,6 +108,11 @@ const FILE_TOOLS = new Set(["Read", "Write", "Edit", "NotebookEdit"]);
 export function agyToolName(call: AgyToolCall): string {
   if (isAgySubagentCall(call)) return "Agent";
   const name = call.name ?? "";
+  if (name === "call_mcp_tool") {
+    const args = input(call);
+    return mcpToolName(args?.ServerName, args?.ToolName) ?? name;
+  }
+  if (isAgyTaskControlCall(call) && input(call)?.Action === "kill") return "TaskStop";
   if (Object.hasOwn(TOOL_NAMES, name)) return TOOL_NAMES[name]!;
   return name || "Tool";
 }
@@ -117,6 +124,8 @@ function titleSummary(call: AgyToolCall): string | undefined {
 }
 
 function summarize(call: AgyToolCall, name: string): string | undefined {
+  if (name.startsWith("mcp__")) return undefined;
+  if (isAgyTaskControlCall(call)) return normalizeSummary(input(call)?.Action);
   if (name === "Bash") return normalizeSummary(field(call, COMMAND_FIELDS)) ?? titleSummary(call);
   if (FILE_TOOLS.has(name)) {
     return normalizeSummary(call.locations?.[0]?.path) ?? titleSummary(call);
@@ -130,7 +139,13 @@ export function agyToolUse(call: AgyToolCall): ToolUseInfo {
   const name = agyToolName(call);
   const summary = summarize(call, name);
   const values = input(call);
+  if (values && name === "update_steps" && call.meta?.is_mcp_tool_call !== true) {
+    const items = toPlanItems(values.steps, step => planItem(step.title, step.status === "done" ? "completed" : step.status));
+    if (items) return planToolUse(call.toolCallId, items, values);
+  }
+  const paths = name === "Edit" ? acpPaths(call) : [];
   return {
+    ...(paths.length > 1 ? { filePaths: paths } : {}),
     callId: call.toolCallId,
     name,
     ...(summary ? { summary } : {}),

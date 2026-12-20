@@ -163,3 +163,11 @@ describe("pickPermissionOption", () => {
     expect(pickPermissionOption([], "allow_once")).toBeUndefined();
   });
 });
+
+it("recognizes the MCP identity, checklist state and task operation", () => {
+  const use = (name: string, rawInput: Record<string, unknown>) => agyToolUse(call({ name, rawInput, toolCallId: "c" }));
+  expect(use("call_mcp_tool", { ServerName: "parity", ToolName: "ping" }).name).toBe("mcp__parity__ping");
+  expect(use("manage_task", { Action: "kill" }).name).toBe("TaskStop");
+  const steps = [{ title: "Inspect", status: "done" }, { title: "Build", status: "in_progress" }];
+  expect(use("update_steps", { steps })).toMatchObject({ name: "TodoWrite", planItems: [{ text: "Inspect", status: "completed" }, { text: "Build", status: "in_progress" }] });
+});

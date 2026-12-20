@@ -106,3 +106,30 @@ describe("child sessions", () => {
     expect(opencodeTargetChildSessionId(call({ toolCallId: "c", name: "subagent", rawInput: { agent: "general" } }))).toBeUndefined();
   });
 });
+
+it("keeps distinct locations of an edit in order", () => {
+  const paths = ["a.ts", "b.ts"];
+  const edit = opencodeToolUse(call({ name: "patch", toolCallId: "p", locations: [...paths, paths[0]].map(path => ({ path })) }));
+  expect(edit.filePaths).toEqual(paths);
+});
+
+it("recognizes single and repeated nested calls from completed execute metadata", () => {
+  const use = (...names: string[]) => opencodeToolUse(call({ toolCallId: "e", name: "execute", rawOutput: { metadata: { toolCalls: names.map(tool => ({ tool })) } } }));
+  expect(use("parity.ping").name).toBe("mcp__parity__ping");
+  expect(use("parity.ping", "parity.ping", "parity.pong").nestedToolNames).toEqual(["mcp__parity__ping", "mcp__parity__ping", "mcp__parity__pong"]);
+});
+
+it("reports the input file together with a distinct result path", () => {
+  const edit = opencodeToolUse(call({
+    toolCallId: "edit", name: "patch", rawInput: { path: "first.ts" },
+    rawOutput: { metadata: { files: [{ file: "second.ts" }] } },
+  }));
+  expect(edit.filePaths).toEqual(["first.ts", "second.ts"]);
+});
+
+it("keeps exact file names behind a single-line edit summary", () => {
+  const paths = ["one\ntwo.ts", "three.ts"];
+  const use = opencodeToolUse(call({ toolCallId: "e", name: "edit", locations: paths.map(path => ({ path })) }));
+  expect(use.summary).toBe(paths[0]!.replace("\n", " "));
+  expect(use.filePaths).toEqual(paths);
+});

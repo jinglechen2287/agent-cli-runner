@@ -12,6 +12,8 @@ export type SpawnFn = (
 /** What the agent did when it invoked a tool. `name` is always present; the
  * richer fields are best-effort and provider-normalized. */
 export interface ToolUseInfo {
+  /** Turn-local identity for a call whose result can supply additional display details. */
+  traceId?: number;
   /** Provider-reported id that ties this invocation to its eventual result. */
   callId?: string;
   /** Provider-normalized tool name (e.g. "Edit", "Bash", or an MCP tool id). */
@@ -23,6 +25,10 @@ export interface ToolUseInfo {
   /** Best-effort raw tool input as reported by the CLI (the Claude tool_use
    * `input`, or the Codex stream item), when available. */
   input?: Record<string, unknown>;
+  /** Structured paths for an edit spanning several files, in provider order. */
+  filePaths?: string[];
+  /** Ordered tool identities inside one batch, including repetitions. */
+  nestedToolNames?: string[];
   /** Provider-normalized Codex plan/todo snapshot, when this tool updates one. */
   planItems?: ToolPlanItem[];
   /** The tool call that started the subagent making this call (Claude's
@@ -33,6 +39,8 @@ export interface ToolUseInfo {
 /** A completed tool result as reported by the provider. Hosts should treat
  * `content` as opaque unless they recognize the corresponding tool. */
 export interface ToolResultInfo {
+  /** Complete display replacement for a previously reported invocation, never a new call. */
+  refinedUse?: ToolUseInfo;
   /** Matches {@link ToolUseInfo.callId}. */
   callId: string;
   content: unknown;

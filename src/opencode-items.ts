@@ -3,11 +3,13 @@
  * provider-normalized shapes: tool names and summaries, tool results, and the
  * status of the child sessions its subagents run in.
  */
-import { acpToolResult, type AcpToolCall } from "./acp-items.js";
+import { resolve } from "node:path";
+import { acpToolResult, acpPaths, mcpToolName, type AcpToolCall } from "./acp-items.js";
 import { isRecord, normalizeSummary } from "./internal.js";
 import type { BackgroundAgentStatus, ToolResultInfo, ToolUseInfo } from "./types.js";
 
 const TOOL_NAMES: Readonly<Record<string, string>> = {
+  skill: "Skill",
   shell: "Bash",
   bash: "Bash",
   read: "Read",
@@ -50,6 +52,8 @@ export function opencodeToolName(call: AcpToolCall): string {
 
 function summarize(call: AcpToolCall, name: string): string | undefined {
   switch (name) {
+    case "Skill":
+      return normalizeSummary(field(call, ["id"]));
     case "Bash":
       return normalizeSummary(field(call, ["command"]));
     case "Glob":
@@ -70,23 +74,62 @@ function summarize(call: AcpToolCall, name: string): string | undefined {
   return undefined;
 }
 
+/** Only structured tool identifiers from the result are eligible. The code and nested arguments are opaque. */
+function nestedNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const names: string[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.tool !== "string") return [];
+    const parts = item.tool.split(".");
+    const name = parts.length === 2 ? mcpToolName(parts[0], parts[1])
+      : item.tool === "search" ? "ToolSearch" : undefined;
+    if (!name) return [];
+    names.push(name);
+  }
+  return names;
+}
+
+function metadata(call: AcpToolCall): Record<string, unknown> {
+  return isRecord(call.rawOutput) && isRecord(call.rawOutput.metadata) ? call.rawOutput.metadata : {};
+}
+
+/** An edit may name a file in the input, ACP locations or only the final file list. */
+export function opencodeEditPaths(call: AcpToolCall, cwd?: string, paths = new Map<string, string>()): Map<string, string> {
+  const files = metadata(call).files;
+  const extra = [field(call, ["path", "filePath"]), ...(Array.isArray(files) ? files.filter(isRecord).map(file => file.file) : [])];
+  // Results may use a relative name for an absolute input. Keep the first spelling.
+  for (const path of acpPaths(call, extra)) {
+    const key = cwd ? resolve(cwd, path) : path;
+    if (!paths.has(key)) paths.set(key, path);
+  }
+  return paths;
+}
+
 /** The tool use one OpenCode tool call reports. */
-export function opencodeToolUse(call: AcpToolCall): ToolUseInfo {
+export function opencodeToolUse(call: AcpToolCall, knownPaths?: string[]): ToolUseInfo {
   const name = opencodeToolName(call);
-  const summary = summarize(call, name);
+  if (name === "execute") {
+    const names = nestedNames(metadata(call).toolCalls);
+    if (names.length === 1) return { callId: call.toolCallId, name: names[0]! };
+    if (names.length > 1) return { callId: call.toolCallId, name: "ExecuteBatch", nestedToolNames: names };
+  }
+  const paths = name === "Edit" ? knownPaths ?? [...opencodeEditPaths(call).values()] : [];
+  const summary = normalizeSummary(paths[0]) ?? summarize(call, name);
   const values = input(call);
   return {
     callId: call.toolCallId,
     name,
+    ...(paths.length > 1 || (paths.length && paths[0] !== summary) ? { filePaths: paths } : {}),
     ...(summary ? { summary } : {}),
     ...(values ? { input: values } : {}),
   };
 }
 
-function exitCode(output: unknown): number | undefined {
+function exitCode(call: AcpToolCall): number | undefined {
+  const output = call.rawOutput;
   if (!isRecord(output)) return undefined;
-  const metadata = isRecord(output.metadata) ? output.metadata : {};
-  for (const value of [metadata.exit, metadata.exitCode, output.exitCode, output.exit_code]) {
+  const meta = metadata(call);
+  for (const value of [meta.exit, meta.exitCode, output.exitCode, output.exit_code]) {
     if (typeof value === "number") return value;
   }
   return undefined;
@@ -95,15 +138,14 @@ function exitCode(output: unknown): number | undefined {
 /** The result of a finished OpenCode tool call, or undefined while it runs.
  * OpenCode puts the tool's text in `content` and metadata in `rawOutput`. */
 export function opencodeToolResult(call: AcpToolCall): ToolResultInfo | undefined {
-  return acpToolResult(call, exitCode(call.rawOutput), { preferContent: true });
+  return acpToolResult(call, exitCode(call), { preferContent: true });
 }
 
 /** The shell id of a command a finished shell call left running in the
  * background: OpenCode replies again by itself when it exits. */
 export function opencodeBackgroundShell(call: AcpToolCall): string | undefined {
-  const output = isRecord(call.rawOutput) ? call.rawOutput : {};
-  const metadata = isRecord(output.metadata) ? output.metadata : {};
-  return metadata.status === "running" && typeof metadata.shellID === "string" ? metadata.shellID : undefined;
+  const meta = metadata(call);
+  return meta.status === "running" && typeof meta.shellID === "string" ? meta.shellID : undefined;
 }
 
 /** A child session's status, in this library's background agent statuses. */

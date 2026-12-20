@@ -4,6 +4,7 @@ import type {
   McpElicitationRequest,
   McpElicitationResponse,
   ToolPlanItem,
+  ToolUseInfo,
 } from "./types.js";
 
 /** Asks a turn's callback for an MCP server's answer. Always settles: no
@@ -137,6 +138,10 @@ export function safeCallback(use: () => unknown): void {
 export function planCompletionSummary(planItems: readonly { status: string }[]): string {
   const completed = planItems.filter((item) => item.status === "completed").length;
   return `${completed}/${planItems.length} steps completed`;
+}
+
+export function planToolUse(callId: string, planItems: ToolPlanItem[], input: Record<string, unknown>): ToolUseInfo {
+  return { callId, name: "TodoWrite", summary: planCompletionSummary(planItems), planItems, input };
 }
 
 /** Normalize a provider plan/todo status into snake_case: camelCase

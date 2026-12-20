@@ -60,13 +60,14 @@ import {
   opencodeAgentStatus,
   opencodeBackgroundShell,
   opencodeChildSessionId,
+  opencodeEditPaths,
   opencodeTargetChildSessionId,
   opencodeToolName,
   opencodeToolResult,
   opencodeToolUse,
 } from "./opencode-items.js";
 import { createSessionRegistry } from "./session-registry.js";
-import type { AgentCallbacks, BackgroundAgentInfo, RunResult, SpawnFn } from "./types.js";
+import type { AgentCallbacks, BackgroundAgentInfo, RunResult, SpawnFn, ToolUseInfo } from "./types.js";
 import type { TokenUsage } from "./usage.js";
 
 /** How long a cancelled prompt may take to answer before the process is stopped. */
@@ -368,7 +369,8 @@ interface Run {
   /** Tool calls seen at all, and those whose use was reported: a use waits
    * for its arguments, which OpenCode sends after the pending update. */
   toolSeen: Set<string>;
-  toolUses: Set<string>;
+  toolUses: Map<string, ToolUseInfo | undefined>;
+  editLocations: Map<string, Map<string, string>>;
   toolResults: Set<string>;
   /** The parent's tool calls still running. */
   openTools: Set<string>;
@@ -439,6 +441,8 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
   let closePromise: Promise<void> | undefined;
   let configOptions: ConfigOption[] = [];
   const availableCommands = new Set<string>();
+  // A child and its parent can use the same ACP call id. The public id stays as the provider sent it.
+  const callKey = (owner: string, id: string): string => JSON.stringify([owner, id]);
   const toolCalls = new Map<string, AcpToolCall>();
   const children = new Map<string, Child>();
   /** `subagent` calls not yet tied to a child session, per session that made them. */
@@ -502,8 +506,8 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
   };
 
   /** What the `subagent` call that launched a child said about it. */
-  const launchDetails = (callId: string | undefined): LaunchDetails => {
-    const values = (callId ? toolCalls.get(callId)?.rawInput : undefined) ?? {};
+  const launchDetails = (owner: string, callId: string | undefined): LaunchDetails => {
+    const values = (callId ? toolCalls.get(callKey(owner, callId))?.rawInput : undefined) ?? {};
     return {
       ...(typeof values.description === "string" ? { description: values.description } : {}),
       ...(typeof values.agent === "string" ? { agentType: values.agent } : {}),
@@ -516,14 +520,14 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     unlinkCall(owner, callId);
     const existing = children.get(childId);
     if (!existing) {
-      namedChildren.set(childId, { callId, details: launchDetails(callId) });
+      namedChildren.set(childId, { callId, details: launchDetails(owner, callId) });
       return;
     }
     const guessed = existing.info.parentToolCallId;
     if (guessed !== callId) {
-      existing.info = { ...existing.info, ...launchDetails(callId), parentToolCallId: callId };
+      existing.info = { ...existing.info, ...launchDetails(owner, callId), parentToolCallId: callId };
       // The call it was guessed against goes back to wait for its own child, unless it targeted an existing child.
-      if (guessed && !target.followUpTargets.has(guessed) && ![...children.values()].some((child) => child.info.parentToolCallId === guessed)) {
+      if (guessed && !target.followUpTargets.has(callKey(owner, guessed)) && ![...children.values()].some((child) => child.parentSessionId === owner && child.info.parentToolCallId === guessed)) {
         unlinkedCalls.set(owner, [guessed, ...(unlinkedCalls.get(owner) ?? [])]);
       }
       emitChild(existing);
@@ -555,7 +559,7 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
       unlinkCall(parentSessionId, named.callId);
       namedChildren.delete(id);
     }
-    const details = named?.details ?? launchDetails(callId);
+    const details = named?.details ?? launchDetails(parentSessionId, callId);
     const now = Date.now();
     const child: Child = {
       parentSessionId,
@@ -614,6 +618,9 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     if (run === target) {
       // Updates still waiting on a link go out with the best guess there is.
       for (const child of children.values()) confirmChild(target, child);
+      target.toolUses.clear();
+      target.editLocations.clear();
+      toolCalls.clear();
       namedChildren.clear();
       unlinkedCalls.clear();
       run = undefined;
@@ -819,19 +826,31 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
       child.deferred.push(update);
       return;
     }
-    const merged = mergeAcpToolCall(toolCalls.get(id), update);
-    if (!merged) return;
-    toolCalls.set(id, merged);
     const owner = child ? child.info.id : sessionId;
+    const key = callKey(owner, id);
+    const merged = mergeAcpToolCall(toolCalls.get(key), update);
+    if (!merged) return;
+    toolCalls.set(key, merged);
     const parentToolCallId = child?.info.parentToolCallId;
-    const isSubagent = opencodeToolName(merged) === "Agent";
+    const tool = opencodeToolName(merged);
+    const isSubagent = tool === "Agent";
+    // ACP location updates may be sparse. Keep the display history separate from permission requests.
+    if (tool === "Edit") {
+      target.editLocations.set(key, opencodeEditPaths(merged, cwd, target.editLocations.get(key)));
+    }
+    const displayUse = () => {
+      const paths = target.editLocations.get(key);
+      const use = opencodeToolUse(merged, paths && [...paths.values()]);
+      if (parentToolCallId) use.parentToolCallId = parentToolCallId;
+      return use;
+    };
     const targetChildId = isSubagent ? opencodeTargetChildSessionId(merged) : undefined;
     if (targetChildId) {
-      target.followUpTargets.set(id, targetChildId);
+      target.followUpTargets.set(key, targetChildId);
       unlinkCall(owner, id);
     }
-    if (!target.toolSeen.has(id)) {
-      target.toolSeen.add(id);
+    if (!target.toolSeen.has(key)) {
+      target.toolSeen.add(key);
       if (!child) flush(target);
       if (isolated && !child) {
         client.notify("session/cancel", { sessionId });
@@ -841,16 +860,20 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
         void closeWith(target.interruption);
         return;
       }
-      if (isSubagent && merged.status !== "failed" && !target.followUpTargets.has(id)) linkCall(owner, id);
+      if (isSubagent && merged.status !== "failed" && !target.followUpTargets.has(key)) linkCall(owner, id);
     }
     // OpenCode's pending update carries only some arguments (2.4.4 sends a
     // shell call's cwd before its command), so the use waits until the call
     // is under way or over, when its arguments are complete.
     const argumentsArrived = merged.status !== undefined && merged.status !== "pending";
-    if (!target.toolUses.has(id) && argumentsArrived) {
-      target.toolUses.add(id);
-      const use = opencodeToolUse(merged);
-      safeCallback(() => target.callbacks.onToolUse?.(parentToolCallId ? { ...use, parentToolCallId } : use));
+    if (!target.toolUses.has(key) && argumentsArrived) {
+      const use = displayUse();
+      const refinable = !isTerminalToolStatus(merged.status) && (use.name === "execute" || use.name === "Edit");
+      if (refinable) use.traceId = target.toolUses.size + 1;
+      // Retain only display facts, never the code or patch. A tombstone suppresses duplicate uses.
+      const { input: _input, ...display } = use;
+      target.toolUses.set(key, refinable ? display : undefined);
+      safeCallback(() => target.callbacks.onToolUse?.(use));
     }
     if (!isTerminalToolStatus(merged.status)) {
       if (!child) target.openTools.add(id);
@@ -862,19 +885,36 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
       if (merged.status === "failed") unlinkCall(owner, id);
       else if (merged.status === "completed") {
         const named = opencodeChildSessionId(merged);
-        const requested = target.followUpTargets.get(id);
+        const requested = target.followUpTargets.get(key);
         if (named && named !== requested) nameChild(target, owner, id, named);
       }
     }
-    if (!target.toolResults.has(id)) {
+    if (!target.toolResults.has(key)) {
       const info = opencodeToolResult(merged);
       if (info) {
-        target.toolResults.add(id);
+        target.toolResults.add(key);
+        const original = target.toolUses.get(key);
+        if (original?.traceId !== undefined) {
+          const final = displayUse();
+          if (original.name === "execute" && tool === "execute" && final.name !== "execute") {
+            info.refinedUse = { ...final, traceId: original.traceId };
+          } else if (original.name === "Edit" && final.name === "Edit") {
+            const count = (use: ToolUseInfo) => use.filePaths?.length ?? (use.summary ? 1 : 0);
+            if (count(final) > count(original)) {
+              const { input: _input, ...display } = final;
+              info.refinedUse = { ...display, traceId: original.traceId };
+            }
+          }
+          target.toolUses.set(key, undefined);
+        }
         safeCallback(() => target.callbacks.onToolResult?.(parentToolCallId ? { ...info, parentToolCallId } : info));
       }
     }
     // Reported in full: keep no copy of its output for the session's life.
-    if (target.toolResults.has(id)) toolCalls.delete(id);
+    if (target.toolResults.has(key)) {
+      target.editLocations.delete(key);
+      toolCalls.delete(key);
+    }
   };
 
   const OUTPUT = new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]);
@@ -1057,8 +1097,14 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     const choices = permissionOptions(params.options);
     const update = isRecord(params.toolCall) ? params.toolCall : {};
     const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : "";
-    const merged = mergeAcpToolCall(toolCalls.get(toolCallId), update);
-    if (merged) toolCalls.set(toolCallId, merged);
+    // OpenCode sends a subagent's request with the root session's id and
+    // names the child in the tool call's meta.
+    const childMeta = isRecord(update._meta) && isRecord(update._meta[CHILD_SESSION_META]) ? update._meta[CHILD_SESSION_META] : undefined;
+    const childId = children.has(from) ? from : typeof childMeta?.id === "string" ? childMeta.id : undefined;
+    const child = childId ? children.get(childId) : undefined;
+    const key = callKey(childId ?? from, toolCallId);
+    const merged = mergeAcpToolCall(toolCalls.get(key), update);
+    if (merged) toolCalls.set(key, merged);
     if (context.answerOnce) {
       const id = choices.find((choice) => choice.kind === "allow_once")?.optionId;
       return id ? acpSelected(id) : ACP_CANCELLED;
@@ -1066,12 +1112,8 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     const target = run;
     // Nobody is there to answer a request that arrives between turns.
     if (!target || !merged) return ACP_CANCELLED;
-    // OpenCode sends a subagent's request with the root session's id and
-    // names the child in the tool call's meta.
-    const childMeta = isRecord(update._meta) && isRecord(update._meta[CHILD_SESSION_META]) ? update._meta[CHILD_SESSION_META] : undefined;
-    const childId = children.has(from) ? from : typeof childMeta?.id === "string" ? childMeta.id : undefined;
-    const child = childId ? children.get(childId) : undefined;
-    const use = opencodeToolUse(merged);
+    const paths = opencodeToolName(merged) === "Edit" ? [...opencodeEditPaths(merged, cwd).values()] : undefined;
+    const use = opencodeToolUse(merged, paths);
     const parentToolCallId = child?.info.parentToolCallId;
     const requestAbort = new AbortController();
     const abortOnEnd = () => requestAbort.abort();
@@ -1265,7 +1307,8 @@ async function openSession(context: OpenContext): Promise<OpencodeSession> {
     buffer: "",
     lastMessage: "",
     toolSeen: new Set(),
-    toolUses: new Set(),
+    toolUses: new Map(),
+    editLocations: new Map(),
     toolResults: new Set(),
     openTools: new Set(),
     followUpTargets: new Map(),

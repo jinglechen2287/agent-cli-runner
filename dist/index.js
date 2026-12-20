@@ -14,9 +14,9 @@ function answerMcpElicitation(callback, request, signals) {
     if (signal.aborted) return Promise.resolve({ action: "cancel" });
     signal.addEventListener("abort", fire, { once: true });
   }
-  return new Promise((resolve7) => {
-    controller.signal.addEventListener("abort", () => resolve7({ action: "cancel" }), { once: true });
-    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve7, () => resolve7({ action: "cancel" }));
+  return new Promise((resolve8) => {
+    controller.signal.addEventListener("abort", () => resolve8({ action: "cancel" }), { once: true });
+    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve8, () => resolve8({ action: "cancel" }));
   }).finally(() => {
     for (const signal of signals) signal.removeEventListener("abort", fire);
   });
@@ -39,8 +39,8 @@ function createDeferred() {
   let settled = false;
   let resolvePromise;
   let rejectPromise;
-  const promise = new Promise((resolve7, reject) => {
-    resolvePromise = resolve7;
+  const promise = new Promise((resolve8, reject) => {
+    resolvePromise = resolve8;
     rejectPromise = reject;
   });
   return {
@@ -82,6 +82,9 @@ function safeCallback(use) {
 function planCompletionSummary(planItems2) {
   const completed = planItems2.filter((item) => item.status === "completed").length;
   return `${completed}/${planItems2.length} steps completed`;
+}
+function planToolUse(callId, planItems2, input3) {
+  return { callId, name: "TodoWrite", summary: planCompletionSummary(planItems2), planItems: planItems2, input: input3 };
 }
 function normalizePlanStatus(value) {
   if (typeof value !== "string") return void 0;
@@ -497,9 +500,9 @@ function createClaudeTurnTranslator(callbacks, options = {}) {
   };
   const handleCompactBoundary = (parsed) => {
     if (parsed.parent_tool_use_id) return;
-    const metadata = isRecord(parsed.compact_metadata) ? parsed.compact_metadata : {};
-    const preTokens = optionalTokenCount(metadata.pre_tokens);
-    const postTokens = optionalTokenCount(metadata.post_tokens);
+    const metadata2 = isRecord(parsed.compact_metadata) ? parsed.compact_metadata : {};
+    const preTokens = optionalTokenCount(metadata2.pre_tokens);
+    const postTokens = optionalTokenCount(metadata2.post_tokens);
     compacted = true;
     compacting = false;
     outputSeen = true;
@@ -507,7 +510,7 @@ function createClaudeTurnTranslator(callbacks, options = {}) {
     lastUsage = void 0;
     const info = {
       // The CLI names it; when it doesn't, the turn does, as the start did.
-      trigger: metadata.trigger === "auto" || metadata.trigger === "manual" ? metadata.trigger : compactionTrigger,
+      trigger: metadata2.trigger === "auto" || metadata2.trigger === "manual" ? metadata2.trigger : compactionTrigger,
       ...preTokens !== void 0 ? { preTokens } : {},
       ...postTokens !== void 0 ? { postTokens } : {}
     };
@@ -963,7 +966,7 @@ function spawnCli(options) {
   }
 }
 function execCli(executable, args, options) {
-  return new Promise((resolve7, reject) => {
+  return new Promise((resolve8, reject) => {
     const launch = launchCommand(executable, args, options.env, { cwd: options.cwd });
     const exited = createDeferred();
     let timedOut = false;
@@ -993,11 +996,11 @@ function execCli(executable, args, options) {
           return;
         }
         if (!error) {
-          resolve7({ stdout, stderr, exitCode: 0 });
+          resolve8({ stdout, stderr, exitCode: 0 });
           return;
         }
         if (typeof error.code === "number" && !error.killed) {
-          resolve7({ stdout, stderr, exitCode: error.code });
+          resolve8({ stdout, stderr, exitCode: error.code });
           return;
         }
         reject(Object.assign(error, { stdout, stderr }));
@@ -1072,12 +1075,12 @@ function terminateTree(kill, exited, { graceMs = SIGTERM_GRACE_MS, unref = false
     } catch {
     }
   };
-  const gaveUp = new Promise((resolve7) => {
+  const gaveUp = new Promise((resolve8) => {
     send("SIGTERM");
     killTimer = setTimeout(() => {
       if (exited.settled) return;
       send("SIGKILL");
-      giveUpTimer = setTimeout(resolve7, graceMs);
+      giveUpTimer = setTimeout(resolve8, graceMs);
       if (unref) giveUpTimer.unref?.();
     }, graceMs);
     if (unref) killTimer.unref?.();
@@ -1392,8 +1395,8 @@ function createInputQueue() {
             continue;
           }
           if (ended) return;
-          await new Promise((resolve7) => {
-            wake = resolve7;
+          await new Promise((resolve8) => {
+            wake = resolve8;
           });
           wake = void 0;
         }
@@ -1588,7 +1591,7 @@ async function createClaudeSession(opts) {
     if (active) return Promise.reject(new Error("Claude session already has an active turn"));
     const { prompt, signal, timeoutMs, ...callbacks } = turnOptions;
     if (signal?.aborted) return Promise.reject(runAborted("claude"));
-    return new Promise((resolve7, reject) => {
+    return new Promise((resolve8, reject) => {
       let timeoutTimer;
       let graceTimer;
       const cleanup = () => {
@@ -1617,7 +1620,7 @@ async function createClaudeSession(opts) {
         mcpPollDeadline: Date.now() + MCP_STATUS_POLL_LIMIT_MS,
         resolve: (result) => {
           cleanup();
-          resolve7(result);
+          resolve8(result);
         },
         reject: (error) => {
           cleanup();
@@ -1907,13 +1910,13 @@ function startJsonRpcProcess(options) {
     request(method, params = {}, requestTimeoutMs) {
       if (closed) return Promise.reject(new Error(`${label} is closed`));
       const id = nextId++;
-      return new Promise((resolve7, reject) => {
+      return new Promise((resolve8, reject) => {
         const limit = requestTimeoutMs === void 0 ? timeoutMs : requestTimeoutMs;
         const timer = limit === null ? void 0 : setTimeout(() => {
           pending.delete(id);
           reject(new TimeoutError(`${label} request timed out: ${method}`));
         }, limit);
-        pending.set(id, { resolve: resolve7, reject, timer });
+        pending.set(id, { resolve: resolve8, reject, timer });
         send({ id, method, params });
       });
     },
@@ -2188,13 +2191,7 @@ function planItems(value) {
 function planToolInfo(params, turnId) {
   const items = planItems(params.plan);
   if (!items) return void 0;
-  return {
-    callId: `${turnId}:plan`,
-    name: "TodoWrite",
-    summary: planCompletionSummary(items),
-    planItems: items,
-    input: params
-  };
+  return planToolUse(`${turnId}:plan`, items, params);
 }
 function backgroundStatus(value) {
   switch (value) {
@@ -2572,13 +2569,7 @@ function acpToolResult(call, exitCode3, { preferContent = false } = {}) {
 function acpPlanToolUse(sessionId, update) {
   const planItems2 = toPlanItems(update.entries, (entry) => planItem(entry.content, entry.status));
   if (!planItems2) return void 0;
-  return {
-    callId: `${sessionId}:plan`,
-    name: "TodoWrite",
-    summary: planCompletionSummary(planItems2),
-    planItems: planItems2,
-    input: { entries: update.entries }
-  };
+  return planToolUse(`${sessionId}:plan`, planItems2, { entries: update.entries });
 }
 function acpUsage(update, model) {
   const size = typeof update.size === "number" && update.size > 0 ? Math.round(update.size) : void 0;
@@ -2618,6 +2609,14 @@ function permissionOptions(value) {
     }];
   });
 }
+function mcpToolName(server, tool) {
+  const part = (value) => typeof value === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(value) && !value.includes("__");
+  return part(server) && part(tool) && !server.endsWith("_") && !tool.startsWith("_") ? `mcp__${server}__${tool}` : void 0;
+}
+function acpPaths(call, extra = []) {
+  const paths = [...(call.locations ?? []).map((location) => location.path), ...extra];
+  return [...new Set(paths.filter((path) => typeof path === "string" && !!path.trim()))];
+}
 
 // src/acp-permission.ts
 var ACP_CANCELLED = { outcome: { outcome: "cancelled" } };
@@ -2637,10 +2636,10 @@ async function askAcpPermission(input3) {
   const fire = () => answered.abort();
   input3.ended.addEventListener("abort", fire, { once: true });
   try {
-    const answer = await new Promise((resolve7) => {
-      answered.signal.addEventListener("abort", () => resolve7(void 0), { once: true });
+    const answer = await new Promise((resolve8) => {
+      answered.signal.addEventListener("abort", () => resolve8(void 0), { once: true });
       if (input3.ended.aborted) {
-        resolve7(void 0);
+        resolve8(void 0);
         return;
       }
       Promise.resolve().then(() => callback({
@@ -2648,7 +2647,7 @@ async function askAcpPermission(input3) {
         toolCall: input3.toolCall,
         options: choices.map((choice) => ({ id: choice.optionId, name: choice.name ?? choice.optionId, kind: choice.kind ?? "" })),
         ...input3.paths ? { paths: input3.paths } : {}
-      }, { signal: answered.signal })).then((value) => resolve7(value), () => resolve7(void 0));
+      }, { signal: answered.signal })).then((value) => resolve8(value), () => resolve8(void 0));
     });
     if (answered.signal.aborted) return ACP_CANCELLED;
     if (answer === void 0) return acpRejected(kind, choices);
@@ -3020,6 +3019,11 @@ var FILE_TOOLS = /* @__PURE__ */ new Set(["Read", "Write", "Edit", "NotebookEdit
 function agyToolName(call) {
   if (isAgySubagentCall(call)) return "Agent";
   const name = call.name ?? "";
+  if (name === "call_mcp_tool") {
+    const args = input(call);
+    return mcpToolName(args?.ServerName, args?.ToolName) ?? name;
+  }
+  if (isAgyTaskControlCall(call) && input(call)?.Action === "kill") return "TaskStop";
   if (Object.hasOwn(TOOL_NAMES, name)) return TOOL_NAMES[name];
   return name || "Tool";
 }
@@ -3029,6 +3033,8 @@ function titleSummary(call) {
   return title;
 }
 function summarize(call, name) {
+  if (name.startsWith("mcp__")) return void 0;
+  if (isAgyTaskControlCall(call)) return normalizeSummary(input(call)?.Action);
   if (name === "Bash") return normalizeSummary(field(call, COMMAND_FIELDS)) ?? titleSummary(call);
   if (FILE_TOOLS.has(name)) {
     return normalizeSummary(call.locations?.[0]?.path) ?? titleSummary(call);
@@ -3040,7 +3046,13 @@ function agyToolUse(call) {
   const name = agyToolName(call);
   const summary = summarize(call, name);
   const values = input(call);
+  if (values && name === "update_steps" && call.meta?.is_mcp_tool_call !== true) {
+    const items = toPlanItems(values.steps, (step) => planItem(step.title, step.status === "done" ? "completed" : step.status));
+    if (items) return planToolUse(call.toolCallId, items, values);
+  }
+  const paths = name === "Edit" ? acpPaths(call) : [];
   return {
+    ...paths.length > 1 ? { filePaths: paths } : {},
     callId: call.toolCallId,
     name,
     ...summary ? { summary } : {},
@@ -3864,14 +3876,14 @@ async function openSession(context) {
   const dbPath = () => isAgyId(sessionId) ? join2(root, "conversations", `${sessionId}.db`) : void 0;
   const sleepAbortable = (ms, signal) => {
     if (signal.aborted) return Promise.resolve(false);
-    return new Promise((resolve7) => {
+    return new Promise((resolve8) => {
       const onAbort = () => {
         clearTimeout(timer);
-        resolve7(false);
+        resolve8(false);
       };
       const timer = setTimeout(() => {
         signal.removeEventListener("abort", onAbort);
-        resolve7(!signal.aborted);
+        resolve8(!signal.aborted);
       }, ms);
       timer.unref?.();
       signal.addEventListener("abort", onAbort, { once: true });
@@ -4795,7 +4807,7 @@ async function runAgy(opts) {
 // src/opencode-session.ts
 import { mkdtemp as mkdtemp2, rm as rm2 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import { join as join3, resolve } from "node:path";
+import { join as join3, resolve as resolve2 } from "node:path";
 
 // src/opencode-config.ts
 import { readFileSync } from "node:fs";
@@ -5031,7 +5043,9 @@ async function startOpencodeAcp(options) {
 }
 
 // src/opencode-items.ts
+import { resolve } from "node:path";
 var TOOL_NAMES2 = {
+  skill: "Skill",
   shell: "Bash",
   bash: "Bash",
   read: "Read",
@@ -5067,6 +5081,8 @@ function opencodeToolName(call) {
 }
 function summarize2(call, name) {
   switch (name) {
+    case "Skill":
+      return normalizeSummary(field2(call, ["id"]));
     case "Bash":
       return normalizeSummary(field2(call, ["command"]));
     case "Glob":
@@ -5086,32 +5102,63 @@ function summarize2(call, name) {
   }
   return void 0;
 }
-function opencodeToolUse(call) {
+function nestedNames(value) {
+  if (!Array.isArray(value)) return [];
+  const names = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.tool !== "string") return [];
+    const parts = item.tool.split(".");
+    const name = parts.length === 2 ? mcpToolName(parts[0], parts[1]) : item.tool === "search" ? "ToolSearch" : void 0;
+    if (!name) return [];
+    names.push(name);
+  }
+  return names;
+}
+function metadata(call) {
+  return isRecord(call.rawOutput) && isRecord(call.rawOutput.metadata) ? call.rawOutput.metadata : {};
+}
+function opencodeEditPaths(call, cwd, paths = /* @__PURE__ */ new Map()) {
+  const files = metadata(call).files;
+  const extra = [field2(call, ["path", "filePath"]), ...Array.isArray(files) ? files.filter(isRecord).map((file) => file.file) : []];
+  for (const path of acpPaths(call, extra)) {
+    const key = cwd ? resolve(cwd, path) : path;
+    if (!paths.has(key)) paths.set(key, path);
+  }
+  return paths;
+}
+function opencodeToolUse(call, knownPaths) {
   const name = opencodeToolName(call);
-  const summary = summarize2(call, name);
+  if (name === "execute") {
+    const names = nestedNames(metadata(call).toolCalls);
+    if (names.length === 1) return { callId: call.toolCallId, name: names[0] };
+    if (names.length > 1) return { callId: call.toolCallId, name: "ExecuteBatch", nestedToolNames: names };
+  }
+  const paths = name === "Edit" ? knownPaths ?? [...opencodeEditPaths(call).values()] : [];
+  const summary = normalizeSummary(paths[0]) ?? summarize2(call, name);
   const values = input2(call);
   return {
     callId: call.toolCallId,
     name,
+    ...paths.length > 1 || paths.length && paths[0] !== summary ? { filePaths: paths } : {},
     ...summary ? { summary } : {},
     ...values ? { input: values } : {}
   };
 }
-function exitCode2(output) {
+function exitCode2(call) {
+  const output = call.rawOutput;
   if (!isRecord(output)) return void 0;
-  const metadata = isRecord(output.metadata) ? output.metadata : {};
-  for (const value of [metadata.exit, metadata.exitCode, output.exitCode, output.exit_code]) {
+  const meta = metadata(call);
+  for (const value of [meta.exit, meta.exitCode, output.exitCode, output.exit_code]) {
     if (typeof value === "number") return value;
   }
   return void 0;
 }
 function opencodeToolResult(call) {
-  return acpToolResult(call, exitCode2(call.rawOutput), { preferContent: true });
+  return acpToolResult(call, exitCode2(call), { preferContent: true });
 }
 function opencodeBackgroundShell(call) {
-  const output = isRecord(call.rawOutput) ? call.rawOutput : {};
-  const metadata = isRecord(output.metadata) ? output.metadata : {};
-  return metadata.status === "running" && typeof metadata.shellID === "string" ? metadata.shellID : void 0;
+  const meta = metadata(call);
+  return meta.status === "running" && typeof meta.shellID === "string" ? meta.shellID : void 0;
 }
 function opencodeAgentStatus(status2) {
   switch (status2) {
@@ -5280,7 +5327,7 @@ async function createOpencodeSession(options) {
     ...options.config ? { config: options.config } : {}
   });
   const env = opencodeChildEnv(options.env ?? process.env, launch);
-  const cwd = options.isolated ? await mkdtemp2(join3(tmpdir2(), "agent-cli-runner-opencode-")) : resolve(options.cwd);
+  const cwd = options.isolated ? await mkdtemp2(join3(tmpdir2(), "agent-cli-runner-opencode-")) : resolve2(options.cwd);
   const removeTempCwd = async () => {
     if (options.isolated) await rm2(cwd, { recursive: true, force: true }).catch(() => {
     });
@@ -5367,6 +5414,7 @@ async function openSession2(context) {
   let closePromise;
   let configOptions = [];
   const availableCommands = /* @__PURE__ */ new Set();
+  const callKey = (owner, id) => JSON.stringify([owner, id]);
   const toolCalls = /* @__PURE__ */ new Map();
   const children = /* @__PURE__ */ new Map();
   const unlinkedCalls = /* @__PURE__ */ new Map();
@@ -5410,8 +5458,8 @@ async function openSession2(context) {
     const index = queue?.indexOf(callId) ?? -1;
     if (queue && index >= 0) queue.splice(index, 1);
   };
-  const launchDetails = (callId) => {
-    const values = (callId ? toolCalls.get(callId)?.rawInput : void 0) ?? {};
+  const launchDetails = (owner, callId) => {
+    const values = (callId ? toolCalls.get(callKey(owner, callId))?.rawInput : void 0) ?? {};
     return {
       ...typeof values.description === "string" ? { description: values.description } : {},
       ...typeof values.agent === "string" ? { agentType: values.agent } : {}
@@ -5421,13 +5469,13 @@ async function openSession2(context) {
     unlinkCall(owner, callId);
     const existing = children.get(childId);
     if (!existing) {
-      namedChildren.set(childId, { callId, details: launchDetails(callId) });
+      namedChildren.set(childId, { callId, details: launchDetails(owner, callId) });
       return;
     }
     const guessed = existing.info.parentToolCallId;
     if (guessed !== callId) {
-      existing.info = { ...existing.info, ...launchDetails(callId), parentToolCallId: callId };
-      if (guessed && !target.followUpTargets.has(guessed) && ![...children.values()].some((child) => child.info.parentToolCallId === guessed)) {
+      existing.info = { ...existing.info, ...launchDetails(owner, callId), parentToolCallId: callId };
+      if (guessed && !target.followUpTargets.has(callKey(owner, guessed)) && ![...children.values()].some((child) => child.parentSessionId === owner && child.info.parentToolCallId === guessed)) {
         unlinkedCalls.set(owner, [guessed, ...unlinkedCalls.get(owner) ?? []]);
       }
       emitChild(existing);
@@ -5455,7 +5503,7 @@ async function openSession2(context) {
       unlinkCall(parentSessionId, named.callId);
       namedChildren.delete(id);
     }
-    const details2 = named?.details ?? launchDetails(callId);
+    const details2 = named?.details ?? launchDetails(parentSessionId, callId);
     const now = Date.now();
     const child = {
       parentSessionId,
@@ -5503,6 +5551,9 @@ async function openSession2(context) {
     if (target.done.settled) return;
     if (run === target) {
       for (const child of children.values()) confirmChild(target, child);
+      target.toolUses.clear();
+      target.editLocations.clear();
+      toolCalls.clear();
       namedChildren.clear();
       unlinkedCalls.clear();
       run = void 0;
@@ -5678,19 +5729,30 @@ async function openSession2(context) {
       child.deferred.push(update);
       return;
     }
-    const merged = mergeAcpToolCall(toolCalls.get(id), update);
-    if (!merged) return;
-    toolCalls.set(id, merged);
     const owner = child ? child.info.id : sessionId;
+    const key = callKey(owner, id);
+    const merged = mergeAcpToolCall(toolCalls.get(key), update);
+    if (!merged) return;
+    toolCalls.set(key, merged);
     const parentToolCallId = child?.info.parentToolCallId;
-    const isSubagent = opencodeToolName(merged) === "Agent";
+    const tool = opencodeToolName(merged);
+    const isSubagent = tool === "Agent";
+    if (tool === "Edit") {
+      target.editLocations.set(key, opencodeEditPaths(merged, cwd, target.editLocations.get(key)));
+    }
+    const displayUse = () => {
+      const paths = target.editLocations.get(key);
+      const use = opencodeToolUse(merged, paths && [...paths.values()]);
+      if (parentToolCallId) use.parentToolCallId = parentToolCallId;
+      return use;
+    };
     const targetChildId = isSubagent ? opencodeTargetChildSessionId(merged) : void 0;
     if (targetChildId) {
-      target.followUpTargets.set(id, targetChildId);
+      target.followUpTargets.set(key, targetChildId);
       unlinkCall(owner, id);
     }
-    if (!target.toolSeen.has(id)) {
-      target.toolSeen.add(id);
+    if (!target.toolSeen.has(key)) {
+      target.toolSeen.add(key);
       if (!child) flush(target);
       if (isolated && !child) {
         client.notify("session/cancel", { sessionId });
@@ -5699,13 +5761,16 @@ async function openSession2(context) {
         void closeWith(target.interruption);
         return;
       }
-      if (isSubagent && merged.status !== "failed" && !target.followUpTargets.has(id)) linkCall(owner, id);
+      if (isSubagent && merged.status !== "failed" && !target.followUpTargets.has(key)) linkCall(owner, id);
     }
     const argumentsArrived = merged.status !== void 0 && merged.status !== "pending";
-    if (!target.toolUses.has(id) && argumentsArrived) {
-      target.toolUses.add(id);
-      const use = opencodeToolUse(merged);
-      safeCallback(() => target.callbacks.onToolUse?.(parentToolCallId ? { ...use, parentToolCallId } : use));
+    if (!target.toolUses.has(key) && argumentsArrived) {
+      const use = displayUse();
+      const refinable = !isTerminalToolStatus(merged.status) && (use.name === "execute" || use.name === "Edit");
+      if (refinable) use.traceId = target.toolUses.size + 1;
+      const { input: _input, ...display } = use;
+      target.toolUses.set(key, refinable ? display : void 0);
+      safeCallback(() => target.callbacks.onToolUse?.(use));
     }
     if (!isTerminalToolStatus(merged.status)) {
       if (!child) target.openTools.add(id);
@@ -5717,18 +5782,35 @@ async function openSession2(context) {
       if (merged.status === "failed") unlinkCall(owner, id);
       else if (merged.status === "completed") {
         const named = opencodeChildSessionId(merged);
-        const requested = target.followUpTargets.get(id);
+        const requested = target.followUpTargets.get(key);
         if (named && named !== requested) nameChild(target, owner, id, named);
       }
     }
-    if (!target.toolResults.has(id)) {
+    if (!target.toolResults.has(key)) {
       const info = opencodeToolResult(merged);
       if (info) {
-        target.toolResults.add(id);
+        target.toolResults.add(key);
+        const original = target.toolUses.get(key);
+        if (original?.traceId !== void 0) {
+          const final = displayUse();
+          if (original.name === "execute" && tool === "execute" && final.name !== "execute") {
+            info.refinedUse = { ...final, traceId: original.traceId };
+          } else if (original.name === "Edit" && final.name === "Edit") {
+            const count = (use) => use.filePaths?.length ?? (use.summary ? 1 : 0);
+            if (count(final) > count(original)) {
+              const { input: _input, ...display } = final;
+              info.refinedUse = { ...display, traceId: original.traceId };
+            }
+          }
+          target.toolUses.set(key, void 0);
+        }
         safeCallback(() => target.callbacks.onToolResult?.(parentToolCallId ? { ...info, parentToolCallId } : info));
       }
     }
-    if (target.toolResults.has(id)) toolCalls.delete(id);
+    if (target.toolResults.has(key)) {
+      target.editLocations.delete(key);
+      toolCalls.delete(key);
+    }
   };
   const OUTPUT = /* @__PURE__ */ new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]);
   const CHILD_ACTIVITY = /* @__PURE__ */ new Set([...OUTPUT, "compaction_update", "compaction_summary_chunk", "usage_update"]);
@@ -5898,18 +5980,20 @@ async function openSession2(context) {
     const choices = permissionOptions(params.options);
     const update = isRecord(params.toolCall) ? params.toolCall : {};
     const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : "";
-    const merged = mergeAcpToolCall(toolCalls.get(toolCallId), update);
-    if (merged) toolCalls.set(toolCallId, merged);
+    const childMeta = isRecord(update._meta) && isRecord(update._meta[CHILD_SESSION_META]) ? update._meta[CHILD_SESSION_META] : void 0;
+    const childId = children.has(from) ? from : typeof childMeta?.id === "string" ? childMeta.id : void 0;
+    const child = childId ? children.get(childId) : void 0;
+    const key = callKey(childId ?? from, toolCallId);
+    const merged = mergeAcpToolCall(toolCalls.get(key), update);
+    if (merged) toolCalls.set(key, merged);
     if (context.answerOnce) {
       const id = choices.find((choice) => choice.kind === "allow_once")?.optionId;
       return id ? acpSelected(id) : ACP_CANCELLED;
     }
     const target = run;
     if (!target || !merged) return ACP_CANCELLED;
-    const childMeta = isRecord(update._meta) && isRecord(update._meta[CHILD_SESSION_META]) ? update._meta[CHILD_SESSION_META] : void 0;
-    const childId = children.has(from) ? from : typeof childMeta?.id === "string" ? childMeta.id : void 0;
-    const child = childId ? children.get(childId) : void 0;
-    const use = opencodeToolUse(merged);
+    const paths = opencodeToolName(merged) === "Edit" ? [...opencodeEditPaths(merged, cwd).values()] : void 0;
+    const use = opencodeToolUse(merged, paths);
     const parentToolCallId = child?.info.parentToolCallId;
     const requestAbort = new AbortController();
     const abortOnEnd = () => requestAbort.abort();
@@ -6059,7 +6143,8 @@ async function openSession2(context) {
     buffer: "",
     lastMessage: "",
     toolSeen: /* @__PURE__ */ new Set(),
-    toolUses: /* @__PURE__ */ new Set(),
+    toolUses: /* @__PURE__ */ new Map(),
+    editLocations: /* @__PURE__ */ new Map(),
     toolResults: /* @__PURE__ */ new Set(),
     openTools: /* @__PURE__ */ new Set(),
     followUpTargets: /* @__PURE__ */ new Map(),
@@ -6271,11 +6356,11 @@ async function runOpencode(opts) {
 }
 
 // src/opencode-fork.ts
-import { resolve as resolve2 } from "node:path";
+import { resolve as resolve3 } from "node:path";
 var REQUEST_TIMEOUT_MS = 3e4;
 var CLOSE_TIMEOUT_MS3 = 2e3;
 async function withOpencode(sessionId, options, use) {
-  const cwd = resolve2(options.cwd);
+  const cwd = resolve3(options.cwd);
   const release = reserveOpencodeSession(sessionId);
   try {
     const started = await startOpencodeAcp({
@@ -6339,11 +6424,11 @@ async function deleteOpencodeSession(sessionId, options) {
 // src/hermes-session.ts
 import { mkdtemp as mkdtemp3, rm as rm3 } from "node:fs/promises";
 import { tmpdir as tmpdir3 } from "node:os";
-import { join as join4, resolve as resolve5 } from "node:path";
+import { join as join4, resolve as resolve6 } from "node:path";
 
 // src/hermes-client.ts
 import { spawn as nodeSpawn6 } from "node:child_process";
-import { resolve as resolve3 } from "node:path";
+import { resolve as resolve4 } from "node:path";
 var HERMES_MIN_VERSION = "0.23.5";
 var INITIALIZE_TIMEOUT_MS3 = 9e4;
 var CLIENT_INFO4 = { name: "agent-cli-runner", title: "Agent CLI Runner", version };
@@ -6359,7 +6444,7 @@ function hermesProfileArgs(profile) {
   return ["-p", profile];
 }
 function hermesExecutable(cwd, executablePath) {
-  return executablePath && /[\\/]/.test(executablePath) ? resolve3(cwd, executablePath) : executablePath;
+  return executablePath && /[\\/]/.test(executablePath) ? resolve4(cwd, executablePath) : executablePath;
 }
 function versionAtLeast(value, minimum) {
   const parse = (text3) => /^(\d+)\.(\d+)\.(\d+)/.exec(text3)?.slice(1).map(Number);
@@ -6555,18 +6640,15 @@ function isPermissionCardId(id) {
   return cardName(id) !== void 0;
 }
 function hermesPaths(call) {
-  const paths = /* @__PURE__ */ new Set();
-  for (const location of call.locations ?? []) {
-    if (typeof location.path === "string" && location.path) paths.add(location.path);
-  }
+  const paths = [];
   if (Array.isArray(call.content)) {
     for (const block of call.content) {
       if (isRecord(block) && block.type === "diff" && typeof block.path === "string" && block.path) {
-        for (const path of block.path.split(",")) if (path.trim()) paths.add(path.trim());
+        for (const path of block.path.split(",")) if (path.trim()) paths.push(path.trim());
       }
     }
   }
-  return [...paths];
+  return acpPaths(call, paths);
 }
 function cardName(id) {
   if (id.startsWith("edit-approval-")) return "Edit";
@@ -6620,7 +6702,7 @@ function hermesTurnUsage(current, previous, context, model) {
 var NO_USAGE = Object.freeze({ inputTokens: 0, cachedReadTokens: 0, outputTokens: 0 });
 
 // src/hermes-sessions.ts
-import { resolve as resolve4 } from "node:path";
+import { resolve as resolve5 } from "node:path";
 function defaultHermesExec(executablePath = "hermes") {
   return (args, options) => execCli(executablePath, args, options);
 }
@@ -6649,7 +6731,7 @@ async function forkHermesSession(sessionId, options) {
   assertHermesSessionId(sessionId);
   if (options.signal?.aborted) throw new AbortError();
   const release = hermesSessions.reserve(hermesSessionKey(options.profile, sessionId));
-  const cwd = resolve4(options.cwd);
+  const cwd = resolve5(options.cwd);
   const timeoutMs = options.timeoutMs ?? FORK_TIMEOUT_MS;
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -6812,7 +6894,7 @@ async function createHermesSession(input3) {
   const env = childEnv("hermes", input3.env ?? process.env);
   const executablePath = hermesExecutable(input3.cwd, input3.executablePath);
   const options = executablePath ? { ...input3, executablePath } : input3;
-  const cwd = options.isolated ? await mkdtemp3(join4(tmpdir3(), "agent-cli-runner-hermes-")) : resolve5(options.cwd);
+  const cwd = options.isolated ? await mkdtemp3(join4(tmpdir3(), "agent-cli-runner-hermes-")) : resolve6(options.cwd);
   const removeTempCwd = async () => {
     if (options.isolated) await rm3(cwd, { recursive: true, force: true }).catch(() => {
     });
@@ -8533,7 +8615,7 @@ async function runIsolatedCodex(opts) {
     cwd: opts.cwd,
     env: childEnv("codex", opts.env ?? process.env)
   });
-  return new Promise((resolve7, reject) => {
+  return new Promise((resolve8, reject) => {
     let settled = false;
     let sessionId;
     let finalText = "";
@@ -8628,7 +8710,7 @@ async function runIsolatedCodex(opts) {
         reject(fatalError);
         return;
       }
-      resolve7({
+      resolve8({
         text: finalText.trim(),
         exitCode: code ?? -1,
         ...sessionId ? { sessionId } : {},
@@ -8820,11 +8902,11 @@ async function listAgyModels(executablePath, _cwd, folders = {}) {
 }
 
 // src/opencode-models.ts
-import { resolve as resolve6 } from "node:path";
+import { resolve as resolve7 } from "node:path";
 var DISCOVERY_TIMEOUT_MS3 = 3e4;
 var CLOSE_TIMEOUT_MS4 = 5e3;
 async function listOpencodeModels(executablePath, folder, options = {}) {
-  const cwd = resolve6(folder);
+  const cwd = resolve7(folder);
   const env = opencodeChildEnv(options.env ?? process.env, opencodeLaunch({ role: "session" }));
   const launch = { executablePath, cwd, env, ...options.spawnFn ? { spawnFn: options.spawnFn } : {} };
   const start = (signal) => startOpencodeAcp({ ...launch, signal });
@@ -9702,9 +9784,9 @@ function createProviderUpdateService(config = {}, deps = {}) {
   const agyInstall = deps.resolveAgyInstall ?? resolveAgyInstall;
   const opencodeInstall = deps.resolveOpencodeInstall ?? resolveOpencodeInstall;
   const brewQueue = createBrewQueue();
-  async function resolved(resolve7, fallback) {
+  async function resolved(resolve8, fallback) {
     try {
-      return await resolve7();
+      return await resolve8();
     } catch {
       return fallback;
     }

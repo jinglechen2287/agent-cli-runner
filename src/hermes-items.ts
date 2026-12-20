@@ -2,7 +2,7 @@
  * Hermes's tool calls and token counts in this library's shapes. Pure: the
  * session feeds them the merged ACP state.
  */
-import { acpToolResult, type AcpToolCall } from "./acp-items.js";
+import { acpPaths, acpToolResult, type AcpToolCall } from "./acp-items.js";
 import { isRecord, toTokenCount } from "./internal.js";
 import type { ToolResultInfo, ToolUseInfo } from "./types.js";
 import { tokenUsage, type TokenUsage } from "./usage.js";
@@ -86,19 +86,16 @@ export function isPermissionCardId(id: string): boolean {
 /** The files a call or permission card names: its locations and the paths
  * of its diffs. */
 export function hermesPaths(call: AcpToolCall): string[] {
-  const paths = new Set<string>();
-  for (const location of call.locations ?? []) {
-    if (typeof location.path === "string" && location.path) paths.add(location.path);
-  }
+  const paths: string[] = [];
   if (Array.isArray(call.content)) {
     for (const block of call.content) {
       if (isRecord(block) && block.type === "diff" && typeof block.path === "string" && block.path) {
         // A multi-file patch names its files in one comma-joined path.
-        for (const path of block.path.split(",")) if (path.trim()) paths.add(path.trim());
+        for (const path of block.path.split(",")) if (path.trim()) paths.push(path.trim());
       }
     }
   }
-  return [...paths];
+  return acpPaths(call, paths);
 }
 
 /** What each kind of permission card asks about. */
