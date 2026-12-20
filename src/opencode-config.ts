@@ -45,6 +45,9 @@ type Rule = { action: string; resource: string; effect: "allow" | "deny" | "ask"
 const rule = (action: string, effect: Rule["effect"], resource = "*"): Rule => ({ action, resource, effect });
 const policy = (resource: string, effect: "allow" | "deny", action = "tool.use"): Rule => ({ action, resource, effect });
 
+/** OpenCode's own `question` tool can't reach the user here: the runner doesn't declare forms, so every call comes back unanswered. Left visible, its option format leaks into the questions a model writes in its reply. A permission deny takes the tool out of the model's list; a `tool.use` policy deny leaves it there (OpenCode 2.6.5, tested). It goes after every other rule, the host's too, since the last match wins. */
+const NO_QUESTION_TOOL = rule("question", "deny");
+
 /** Reads OpenCode may do in every mode that asks: the same `.env` caution
  * OpenCode's own defaults keep. */
 const READS: Rule[] = [
@@ -52,13 +55,12 @@ const READS: Rule[] = [
   rule("glob", "allow"),
   rule("grep", "allow"),
   rule("skill", "allow"),
-  rule("question", "allow"),
   rule("read", "ask", "*.env"),
   rule("read", "ask", "*.env.*"),
   rule("read", "allow", "*.env.example"),
 ];
 
-const READ_ONLY_ACTIONS = ["read", "glob", "grep", "webfetch", "websearch", "skill", "question", "subagent", "external_directory"];
+const READ_ONLY_ACTIONS = ["read", "glob", "grep", "webfetch", "websearch", "skill", "subagent", "external_directory"];
 
 function readOnlyPolicies(subagents: boolean): Rule[] {
   return [
@@ -131,7 +133,9 @@ export function opencodeLaunch(input: OpencodeLaunchInput): OpencodeLaunch {
     : input.role === "side-fork"
       ? mergeOpencodeConfig(host, chosen.config)
       : mergeOpencodeConfig(chosen.config, host);
-  return { ...chosen, config };
+  // A run with no tools or with no mode of ours keeps the config it has.
+  const asks = input.role === "side-fork" || (input.role === "session" && input.permissionMode !== undefined);
+  return { ...chosen, config: asks ? mergeOpencodeConfig(config, { permissions: [NO_QUESTION_TOOL] }) : config };
 }
 
 /** Parses JSON with comments and trailing commas, the JSONC OpenCode accepts

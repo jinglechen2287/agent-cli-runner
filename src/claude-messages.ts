@@ -131,6 +131,8 @@ interface ClaudeModelUsage {
  * tool's streamed input JSON. */
 interface ClaudeStreamEvent {
   type?: string;
+  /** On `content_block_start`: the block that opens. */
+  content_block?: { type?: string };
   delta?: { type?: string; text?: string; thinking?: string };
 }
 
@@ -510,10 +512,25 @@ export function createClaudeTurnTranslator(
   const echoesPromptUuid = (): boolean =>
     options.cliEchoesPromptUuid === true || echoedPromptUuid;
 
+  /** The block streaming in is the model's reasoning. */
+  let thinking = false;
+
   const handleStreamEvent = (parsed: StreamLine): void => {
     // Subagent prose streams through the parent's stdout tagged with the
     // spawning tool call — it belongs to that agent, not this transcript.
     if (parsed.parent_tool_use_id) return;
+    // A message's blocks stream one at a time, so a stop ends the block that started last.
+    if (parsed.event?.type === "content_block_start") {
+      const block = parsed.event.content_block?.type;
+      thinking = block === "thinking" || block === "redacted_thinking";
+      if (thinking) safeCallback(() => callbacks.onThinkingStart?.());
+      return;
+    }
+    if (parsed.event?.type === "content_block_stop") {
+      if (thinking) safeCallback(() => callbacks.onThinkingEnd?.());
+      thinking = false;
+      return;
+    }
     const delta = parsed.event?.type === "content_block_delta"
       ? parsed.event.delta
       : undefined;
@@ -521,8 +538,8 @@ export function createClaudeTurnTranslator(
       const text = delta.text;
       safeCallback(() => callbacks.onAssistantTextDelta?.(text));
     } else if (delta?.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
-      const thinking = delta.thinking;
-      safeCallback(() => callbacks.onThinkingDelta?.(thinking));
+      const text = delta.thinking;
+      safeCallback(() => callbacks.onThinkingDelta?.(text));
     }
   };
 

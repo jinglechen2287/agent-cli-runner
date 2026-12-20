@@ -2187,6 +2187,41 @@ describe("Codex app-server runner", () => {
     expect(onAssistantText).toHaveBeenCalledWith("Hello there\n\nfriend");
   });
 
+  it("reports where each of the active turn's reasoning items starts and ends, though none carries text", async () => {
+    const child = makeFakeChild();
+    const calls: string[] = [];
+    const item = (method: string, type: string, turnId = "turn-1") => send(child, {
+      method,
+      params: { threadId: "thread-1", turnId, item: { type, id: `${type}-1`, summary: [], content: [], text: "Hi" } },
+    });
+    captureRequests(child, (message) => {
+      if (message.method === "initialize") {
+        send(child, { id: message.id, result: {} });
+      } else if (message.method === "thread/start") {
+        send(child, { id: message.id, result: { thread: { id: "thread-1" } } });
+      } else if (message.method === "turn/start") {
+        send(child, { id: message.id, result: { turn: completedTurn("turn-1", "inProgress") } });
+        item("item/started", "reasoning", "turn-0");
+        item("item/started", "reasoning");
+        item("item/completed", "reasoning");
+        item("item/started", "agentMessage");
+        item("item/completed", "agentMessage");
+        send(child, { method: "turn/completed", params: { threadId: "thread-1", turn: completedTurn("turn-1") } });
+      }
+    });
+
+    await runCodex({
+      prompt: "x",
+      cwd: "/tmp",
+      spawnFn: (() => child) as never,
+      onThinkingStart: () => calls.push("start"),
+      onThinkingEnd: () => calls.push("end"),
+      onAssistantText: (text) => calls.push(text),
+    });
+
+    expect(calls).toEqual(["start", "end", "Hi"]);
+  });
+
   it("streams reasoning summary and raw text deltas for the active turn and ignores foreign ones", async () => {
     const child = makeFakeChild();
     const onThinkingDelta = vi.fn();

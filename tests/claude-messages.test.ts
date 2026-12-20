@@ -87,6 +87,29 @@ describe("createClaudeTurnTranslator", () => {
     expect(onAssistantTextDelta).not.toHaveBeenCalled();
   });
 
+  it("reports where each of the parent's thinking blocks starts and ends, with or without text", () => {
+    const calls: string[] = [];
+    const block = (index: number, type: string, parent: string | null = null) => [
+      { type: "stream_event", event: { type: "content_block_start", index, content_block: { type } }, parent_tool_use_id: parent },
+      { type: "stream_event", event: { type: "content_block_stop", index }, parent_tool_use_id: parent },
+    ];
+    const [start, stop] = block(0, "thinking");
+    feed({
+      onThinkingStart: () => calls.push("start"),
+      onThinkingDelta: (delta) => calls.push(delta),
+      onThinkingEnd: () => calls.push("end"),
+    }, [
+      ...block(0, "thinking", "toolu_123"),
+      start!,
+      { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "step 1" } } },
+      stop!,
+      ...block(1, "redacted_thinking"),
+      ...block(2, "text"),
+      ...block(3, "tool_use"),
+    ]);
+    expect(calls).toEqual(["start", "step 1", "end", "start", "end"]);
+  });
+
   it("streams parent thinking_delta to onThinkingDelta and ignores subagent thinking", () => {
     const onThinkingDelta = vi.fn();
     const onAssistantTextDelta = vi.fn();

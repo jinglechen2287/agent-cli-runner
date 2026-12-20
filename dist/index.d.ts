@@ -249,6 +249,10 @@ interface AgentCallbacks {
      * background subagents and replayed session history, and never enters
      * {@link onAssistantText} or `RunResult.text`. */
     onThinkingDelta?: (delta: string) => void;
+    /** Fired when the parent turn's model starts a reasoning step, whether or not it shares the step's text. Claude and Codex report it, but not an isolated Codex run; Antigravity, OpenCode and Hermes don't, so there a step starts with its first {@link onThinkingDelta} and ends at the next output. */
+    onThinkingStart?: () => void;
+    /** Fired when the step {@link onThinkingStart} reported ends. A turn cut off mid-step never fires it. */
+    onThinkingEnd?: () => void;
     /** Fired when the agent invokes a tool (deduplicated per tool invocation). */
     onToolUse?: (info: ToolUseInfo) => void;
     /** Fired when the provider reports the result for a tool invocation. */

@@ -23,23 +23,41 @@ describe("opencodeLaunch", () => {
       { action: "glob", resource: "*", effect: "allow" },
       { action: "grep", resource: "*", effect: "allow" },
       { action: "skill", resource: "*", effect: "allow" },
-      { action: "question", resource: "*", effect: "allow" },
       { action: "read", resource: "*.env", effect: "ask" },
       { action: "read", resource: "*.env.*", effect: "ask" },
       { action: "read", resource: "*.env.example", effect: "allow" },
       { action: "external_directory", resource: "*", effect: "ask" },
+      { action: "question", resource: "*", effect: "deny" },
     ]);
   });
 
   it("allows edits in acceptEdits mode before asking for outside folders", () => {
     const rules = opencodeLaunch({ role: "session", permissionMode: "acceptEdits" }).config.permissions as unknown[];
-    expect(rules.at(-2)).toEqual({ action: "edit", resource: "*", effect: "allow" });
-    expect(rules.at(-1)).toEqual({ action: "external_directory", resource: "*", effect: "ask" });
+    expect(rules.at(-3)).toEqual({ action: "edit", resource: "*", effect: "allow" });
+    expect(rules.at(-2)).toEqual({ action: "external_directory", resource: "*", effect: "ask" });
   });
 
-  it("allows everything in bypassPermissions mode and answers requests once", () => {
+  it.each([
+    { role: "session", permissionMode: "manual" },
+    { role: "session", permissionMode: "acceptEdits" },
+    { role: "session", permissionMode: "bypassPermissions" },
+    { role: "session", permissionMode: "plan" },
+    { role: "session", permissionMode: "plan", config: { permissions: [{ action: "*", resource: "*", effect: "allow" }] } },
+    { role: "session", permissionMode: "bypassPermissions", config: { permissions: [{ action: "question", resource: "*", effect: "allow" }] } },
+    { role: "side-fork", permissionMode: "bypassPermissions", config: { permissions: [{ action: "*", resource: "*", effect: "allow" }] } },
+  ] as const)("denies the question tool last, after the host's own rules, in $role $permissionMode", (input) => {
+    const { config } = opencodeLaunch(input);
+    expect((config.permissions as unknown[]).at(-1)).toEqual({ action: "question", resource: "*", effect: "deny" });
+  });
+
+  it("allows everything but the question tool in bypassPermissions mode and answers requests once", () => {
     expect(opencodeLaunch({ role: "session", permissionMode: "bypassPermissions" })).toEqual({
-      config: { permissions: [{ action: "*", resource: "*", effect: "allow" }] },
+      config: {
+        permissions: [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "question", resource: "*", effect: "deny" },
+        ],
+      },
       disableProjectConfig: false,
       answerOnce: true,
     });
@@ -51,7 +69,7 @@ describe("opencodeLaunch", () => {
     expect(launch.disableProjectConfig).toBe(true);
     expect(launch.config.policies).toEqual([
       { action: "tool.use", resource: "*", effect: "deny" },
-      ...["read", "glob", "grep", "webfetch", "websearch", "skill", "question", "subagent", "external_directory"]
+      ...["read", "glob", "grep", "webfetch", "websearch", "skill", "subagent", "external_directory"]
         .map((action) => ({ action: "tool.use", resource: `${action}:*`, effect: "allow" })),
     ]);
   });
@@ -68,7 +86,7 @@ describe("opencodeLaunch", () => {
     });
     expect(launch.config.model).toBe("opencode/big-pickle");
     expect((launch.config.policies as unknown[]).at(-1)).toEqual({ action: "tool.use", resource: "shell:*", effect: "allow" });
-    expect(launch.config.permissions).toEqual([{ action: "edit", resource: "frames/*", effect: "allow" }]);
+    expect((launch.config.permissions as unknown[])[0]).toEqual({ action: "edit", resource: "frames/*", effect: "allow" });
   });
 
   it("keeps a side fork read-only and without subagents whatever host config says", () => {
@@ -129,7 +147,7 @@ describe("opencodeChildEnv", () => {
       { OPENCODE_CONFIG_CONTENT: '{\n  // a comment\n  "theme": "dark", /* more */\n  "url": "http://x//y",\n}' },
       opencodeLaunch({ role: "session", permissionMode: "bypassPermissions" }),
     );
-    expect(content(env)).toEqual({ theme: "dark", url: "http://x//y", permissions: [{ action: "*", resource: "*", effect: "allow" }] });
+    expect(content(env)).toMatchObject({ theme: "dark", url: "http://x//y", permissions: [{ action: "*", effect: "allow" }, { action: "question", effect: "deny" }] });
     expect(() => opencodeChildEnv({ OPENCODE_CONFIG_CONTENT: "not json" }, opencodeLaunch({ role: "session", permissionMode: "manual" })))
       .toThrow("OPENCODE_CONFIG_CONTENT");
   });

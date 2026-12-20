@@ -472,15 +472,27 @@ function createClaudeTurnTranslator(callbacks, options = {}) {
   };
   const resultFailed = (parsed) => parsed.is_error === true || typeof parsed.subtype === "string" && parsed.subtype !== "success";
   const echoesPromptUuid = () => options.cliEchoesPromptUuid === true || echoedPromptUuid;
+  let thinking = false;
   const handleStreamEvent = (parsed) => {
     if (parsed.parent_tool_use_id) return;
+    if (parsed.event?.type === "content_block_start") {
+      const block = parsed.event.content_block?.type;
+      thinking = block === "thinking" || block === "redacted_thinking";
+      if (thinking) safeCallback(() => callbacks.onThinkingStart?.());
+      return;
+    }
+    if (parsed.event?.type === "content_block_stop") {
+      if (thinking) safeCallback(() => callbacks.onThinkingEnd?.());
+      thinking = false;
+      return;
+    }
     const delta = parsed.event?.type === "content_block_delta" ? parsed.event.delta : void 0;
     if (delta?.type === "text_delta" && typeof delta.text === "string" && delta.text) {
       const text3 = delta.text;
       safeCallback(() => callbacks.onAssistantTextDelta?.(text3));
     } else if (delta?.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
-      const thinking = delta.thinking;
-      safeCallback(() => callbacks.onThinkingDelta?.(thinking));
+      const text3 = delta.thinking;
+      safeCallback(() => callbacks.onThinkingDelta?.(text3));
     }
   };
   const handleCompactBoundary = (parsed) => {
@@ -4789,17 +4801,17 @@ import { join as join3, resolve } from "node:path";
 import { readFileSync } from "node:fs";
 var rule = (action, effect, resource = "*") => ({ action, resource, effect });
 var policy = (resource, effect, action = "tool.use") => ({ action, resource, effect });
+var NO_QUESTION_TOOL = rule("question", "deny");
 var READS = [
   rule("read", "allow"),
   rule("glob", "allow"),
   rule("grep", "allow"),
   rule("skill", "allow"),
-  rule("question", "allow"),
   rule("read", "ask", "*.env"),
   rule("read", "ask", "*.env.*"),
   rule("read", "allow", "*.env.example")
 ];
-var READ_ONLY_ACTIONS = ["read", "glob", "grep", "webfetch", "websearch", "skill", "question", "subagent", "external_directory"];
+var READ_ONLY_ACTIONS = ["read", "glob", "grep", "webfetch", "websearch", "skill", "subagent", "external_directory"];
 function readOnlyPolicies(subagents) {
   return [
     policy("*", "deny"),
@@ -4852,7 +4864,8 @@ function opencodeLaunch(input3) {
   const chosen = preset(input3);
   const host = input3.role === "isolated" ? void 0 : input3.config;
   const config = !host ? chosen.config : input3.role === "side-fork" ? mergeOpencodeConfig(host, chosen.config) : mergeOpencodeConfig(chosen.config, host);
-  return { ...chosen, config };
+  const asks = input3.role === "side-fork" || input3.role === "session" && input3.permissionMode !== void 0;
+  return { ...chosen, config: asks ? mergeOpencodeConfig(config, { permissions: [NO_QUESTION_TOOL] }) : config };
 }
 function parseJsonc(text3) {
   let out = "";
@@ -8020,6 +8033,10 @@ async function runCodexAppServerTurn(opts, {
         const info = { trigger };
         safeCallback(() => opts.onCompaction?.(info));
       }
+      return;
+    }
+    if (itemType(item) === "reasoning") {
+      safeCallback(() => method === "item/started" ? opts.onThinkingStart?.() : opts.onThinkingEnd?.());
       return;
     }
     if (method === "item/completed" && itemType(item) === "agentMessage") {

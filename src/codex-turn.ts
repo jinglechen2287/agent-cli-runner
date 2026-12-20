@@ -439,6 +439,12 @@ export async function runCodexAppServerTurn(
       return;
     }
 
+    if (itemType(item) === "reasoning") {
+      // Reported whether or not the model shares a summary; its text, when it does, streams as item/reasoning deltas.
+      safeCallback(() => (method === "item/started" ? opts.onThinkingStart?.() : opts.onThinkingEnd?.()));
+      return;
+    }
+
     if (method === "item/completed" && itemType(item) === "agentMessage") {
       const message = text(item.text);
       if (message) {
