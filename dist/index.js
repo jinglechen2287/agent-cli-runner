@@ -14,9 +14,9 @@ function answerMcpElicitation(callback, request, signals) {
     if (signal.aborted) return Promise.resolve({ action: "cancel" });
     signal.addEventListener("abort", fire, { once: true });
   }
-  return new Promise((resolve8) => {
-    controller.signal.addEventListener("abort", () => resolve8({ action: "cancel" }), { once: true });
-    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve8, () => resolve8({ action: "cancel" }));
+  return new Promise((resolve9) => {
+    controller.signal.addEventListener("abort", () => resolve9({ action: "cancel" }), { once: true });
+    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve9, () => resolve9({ action: "cancel" }));
   }).finally(() => {
     for (const signal of signals) signal.removeEventListener("abort", fire);
   });
@@ -39,8 +39,8 @@ function createDeferred() {
   let settled = false;
   let resolvePromise;
   let rejectPromise;
-  const promise = new Promise((resolve8, reject) => {
-    resolvePromise = resolve8;
+  const promise = new Promise((resolve9, reject) => {
+    resolvePromise = resolve9;
     rejectPromise = reject;
   });
   return {
@@ -931,6 +931,8 @@ function strippedEnvVars(cli) {
       return AGY_STRIPPED_ENV_VARS;
     case "opencode":
       return OPENCODE_STRIPPED_ENV_VARS;
+    case "grok":
+      return ["XAI_API_KEY", "GROK_AUTH", "GROK_API_KEY", "CURSOR_API_KEY", "CURSOR_AUTH_TOKEN", "CURSOR_AUTH_TOKEN_FILE", "CURSOR_SERVICE_ACCOUNT_KEY", "GROK_XAI_API_BASE_URL", "GROK_MODELS_BASE_URL", "GROK_MODELS_LIST_URL", "GROK_DEFAULT_MODEL", "CURSOR_AGENT"];
     case "hermes":
       return HERMES_STRIPPED_ENV_VARS;
   }
@@ -966,7 +968,7 @@ function spawnCli(options) {
   }
 }
 function execCli(executable, args, options) {
-  return new Promise((resolve8, reject) => {
+  return new Promise((resolve9, reject) => {
     const launch = launchCommand(executable, args, options.env, { cwd: options.cwd });
     const exited = createDeferred();
     let timedOut = false;
@@ -996,11 +998,11 @@ function execCli(executable, args, options) {
           return;
         }
         if (!error) {
-          resolve8({ stdout, stderr, exitCode: 0 });
+          resolve9({ stdout, stderr, exitCode: 0 });
           return;
         }
         if (typeof error.code === "number" && !error.killed) {
-          resolve8({ stdout, stderr, exitCode: error.code });
+          resolve9({ stdout, stderr, exitCode: error.code });
           return;
         }
         reject(Object.assign(error, { stdout, stderr }));
@@ -1075,12 +1077,12 @@ function terminateTree(kill, exited, { graceMs = SIGTERM_GRACE_MS, unref = false
     } catch {
     }
   };
-  const gaveUp = new Promise((resolve8) => {
+  const gaveUp = new Promise((resolve9) => {
     send("SIGTERM");
     killTimer = setTimeout(() => {
       if (exited.settled) return;
       send("SIGKILL");
-      giveUpTimer = setTimeout(resolve8, graceMs);
+      giveUpTimer = setTimeout(resolve9, graceMs);
       if (unref) giveUpTimer.unref?.();
     }, graceMs);
     if (unref) killTimer.unref?.();
@@ -1298,14 +1300,14 @@ var DENY_EVERY_TOOL = {
     })
   ]
 };
-function sdkTools(tools) {
-  if (!tools) return void 0;
-  if (tools.length === 1 && tools[0] === "default") return { type: "preset", preset: "claude_code" };
-  return [...tools];
+function sdkTools(tools2) {
+  if (!tools2) return void 0;
+  if (tools2.length === 1 && tools2[0] === "default") return { type: "preset", preset: "claude_code" };
+  return [...tools2];
 }
 function claudeSessionQueryOptions(opts, sessionId, executablePath, spawnClaudeCodeProcess) {
   const permissionMode = opts.permissionMode === "manual" ? "default" : opts.permissionMode;
-  const tools = opts.isolated ? [] : sdkTools(opts.tools);
+  const tools2 = opts.isolated ? [] : sdkTools(opts.tools);
   return {
     cwd: opts.cwd,
     env: childEnv("claude", opts.env ?? process.env),
@@ -1324,7 +1326,7 @@ function claudeSessionQueryOptions(opts, sessionId, executablePath, spawnClaudeC
     ...opts.effort ? { effort: opts.effort } : {},
     ...permissionMode ? { permissionMode } : {},
     ...permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {},
-    ...tools !== void 0 ? { tools } : {},
+    ...tools2 !== void 0 ? { tools: tools2 } : {},
     ...opts.allowedTools?.length ? { allowedTools: [...opts.allowedTools] } : {},
     ...opts.disallowedTools?.length ? { disallowedTools: [...opts.disallowedTools] } : {},
     ...opts.settingSources ? { settingSources: [...opts.settingSources] } : {},
@@ -1395,8 +1397,8 @@ function createInputQueue() {
             continue;
           }
           if (ended) return;
-          await new Promise((resolve8) => {
-            wake = resolve8;
+          await new Promise((resolve9) => {
+            wake = resolve9;
           });
           wake = void 0;
         }
@@ -1591,7 +1593,7 @@ async function createClaudeSession(opts) {
     if (active) return Promise.reject(new Error("Claude session already has an active turn"));
     const { prompt, signal, timeoutMs, ...callbacks } = turnOptions;
     if (signal?.aborted) return Promise.reject(runAborted("claude"));
-    return new Promise((resolve8, reject) => {
+    return new Promise((resolve9, reject) => {
       let timeoutTimer;
       let graceTimer;
       const cleanup = () => {
@@ -1620,7 +1622,7 @@ async function createClaudeSession(opts) {
         mcpPollDeadline: Date.now() + MCP_STATUS_POLL_LIMIT_MS,
         resolve: (result) => {
           cleanup();
-          resolve8(result);
+          resolve9(result);
         },
         reject: (error) => {
           cleanup();
@@ -1717,7 +1719,7 @@ async function runClaude(opts) {
     appendSystemPrompt,
     permissionMode,
     disallowedTools,
-    tools,
+    tools: tools2,
     allowedTools,
     settingSources,
     settings,
@@ -1741,7 +1743,7 @@ async function runClaude(opts) {
     appendSystemPrompt,
     permissionMode,
     disallowedTools,
-    tools,
+    tools: tools2,
     allowedTools,
     settingSources,
     settings,
@@ -1910,13 +1912,13 @@ function startJsonRpcProcess(options) {
     request(method, params = {}, requestTimeoutMs) {
       if (closed) return Promise.reject(new Error(`${label} is closed`));
       const id = nextId++;
-      return new Promise((resolve8, reject) => {
+      return new Promise((resolve9, reject) => {
         const limit = requestTimeoutMs === void 0 ? timeoutMs : requestTimeoutMs;
         const timer = limit === null ? void 0 : setTimeout(() => {
           pending.delete(id);
           reject(new TimeoutError(`${label} request timed out: ${method}`));
         }, limit);
-        pending.set(id, { resolve: resolve8, reject, timer });
+        pending.set(id, { resolve: resolve9, reject, timer });
         send({ id, method, params });
       });
     },
@@ -2636,10 +2638,10 @@ async function askAcpPermission(input3) {
   const fire = () => answered.abort();
   input3.ended.addEventListener("abort", fire, { once: true });
   try {
-    const answer = await new Promise((resolve8) => {
-      answered.signal.addEventListener("abort", () => resolve8(void 0), { once: true });
+    const answer = await new Promise((resolve9) => {
+      answered.signal.addEventListener("abort", () => resolve9(void 0), { once: true });
       if (input3.ended.aborted) {
-        resolve8(void 0);
+        resolve9(void 0);
         return;
       }
       Promise.resolve().then(() => callback({
@@ -2647,7 +2649,7 @@ async function askAcpPermission(input3) {
         toolCall: input3.toolCall,
         options: choices.map((choice) => ({ id: choice.optionId, name: choice.name ?? choice.optionId, kind: choice.kind ?? "" })),
         ...input3.paths ? { paths: input3.paths } : {}
-      }, { signal: answered.signal })).then((value) => resolve8(value), () => resolve8(void 0));
+      }, { signal: answered.signal })).then((value) => resolve9(value), () => resolve9(void 0));
     });
     if (answered.signal.aborted) return ACP_CANCELLED;
     if (answer === void 0) return acpRejected(kind, choices);
@@ -3876,14 +3878,14 @@ async function openSession(context) {
   const dbPath = () => isAgyId(sessionId) ? join2(root, "conversations", `${sessionId}.db`) : void 0;
   const sleepAbortable = (ms, signal) => {
     if (signal.aborted) return Promise.resolve(false);
-    return new Promise((resolve8) => {
+    return new Promise((resolve9) => {
       const onAbort = () => {
         clearTimeout(timer);
-        resolve8(false);
+        resolve9(false);
       };
       const timer = setTimeout(() => {
         signal.removeEventListener("abort", onAbort);
-        resolve8(!signal.aborted);
+        resolve9(!signal.aborted);
       }, ms);
       timer.unref?.();
       signal.addEventListener("abort", onAbort, { once: true });
@@ -4176,12 +4178,12 @@ ${prompt}` : prompt
       (error) => {
         target.outstanding -= 1;
         leaveSteers();
-        const failure = agyRequestError(error, "agy prompt failed");
+        const failure2 = agyRequestError(error, "agy prompt failed");
         if (steer) {
-          if (!steer.settled) steer.reject(new SteerRejectedError(failure.message));
+          if (!steer.settled) steer.reject(new SteerRejectedError(failure2.message));
         } else {
-          target.promptError = failure;
-          if (target.commandHoldRelease && isCancelRpcError(failure)) target.cancelErrorAfterRelease = true;
+          target.promptError = failure2;
+          if (target.commandHoldRelease && isCancelRpcError(failure2)) target.cancelErrorAfterRelease = true;
         }
         if (target.outstanding === 0) {
           clearCommandHoldGrace();
@@ -5662,8 +5664,8 @@ async function openSession2(context) {
       return;
     }
     if (error !== void 0) {
-      const failure = opencodeRequestError(error, "OpenCode prompt failed");
-      finish(target, { error: withText(failure, target.lastMessage) });
+      const failure2 = opencodeRequestError(error, "OpenCode prompt failed");
+      finish(target, { error: withText(failure2, target.lastMessage) });
       return;
     }
     const record2 = isRecord(response) ? response : {};
@@ -7092,9 +7094,9 @@ async function openSession3(context) {
     const current = hermesUsageTotals(record2.usage);
     const turnUsage = hermesTurnUsage(current, totals, target.promptContext, currentModel());
     if (current) totals = current;
-    const failure = error === void 0 ? void 0 : withText(hermesRequestError(error, "Hermes prompt failed", { phase: "prompt", sessionId, text: target.lastMessage || target.said }), target);
-    if (failure instanceof HermesTurnError && failure.code === "turn_outcome_unknown") {
-      finish(target, { error: failure });
+    const failure2 = error === void 0 ? void 0 : withText(hermesRequestError(error, "Hermes prompt failed", { phase: "prompt", sessionId, text: target.lastMessage || target.said }), target);
+    if (failure2 instanceof HermesTurnError && failure2.code === "turn_outcome_unknown") {
+      finish(target, { error: failure2 });
       return;
     }
     if (target.interruption) {
@@ -7102,7 +7104,7 @@ async function openSession3(context) {
       finish(target, { error: target.interruption });
       return;
     }
-    if (target.steer !== void 0 && failure === void 0) {
+    if (target.steer !== void 0 && failure2 === void 0) {
       const text3 = target.steer;
       delete target.steer;
       target.cancelRequested = false;
@@ -7112,14 +7114,14 @@ async function openSession3(context) {
       sendPrompt(target, [{ type: "text", text: text3 }]);
       return;
     }
-    if (failure !== void 0) {
+    if (failure2 !== void 0) {
       if (target.kind === "compact") {
-        const reason = failure.message;
+        const reason = failure2.message;
         safeCallback(() => target.callbacks.onCompactionFailed?.({ trigger: "manual", error: reason }));
-        finish(target, { error: new HermesTurnError(`Hermes did not compact the session: ${reason}`, { code: "compaction_failed", sessionId, cause: failure }) });
+        finish(target, { error: new HermesTurnError(`Hermes did not compact the session: ${reason}`, { code: "compaction_failed", sessionId, cause: failure2 }) });
         return;
       }
-      finish(target, { error: failure });
+      finish(target, { error: failure2 });
       return;
     }
     if (target.kind === "compact" && stopReason === "end_turn") {
@@ -7493,9 +7495,9 @@ async function openSession3(context) {
     opening = false;
   }
   if (isolated) {
-    let tools = "";
+    let tools2 = "";
     const listing = newRun("turn", { onAssistantText: (text3) => {
-      tools = text3;
+      tools2 = text3;
     } });
     listing.slash = true;
     run = listing;
@@ -7511,9 +7513,9 @@ async function openSession3(context) {
     } finally {
       clearTimeout(deadline);
     }
-    if (tools.trim() !== NO_TOOLS) {
+    if (tools2.trim() !== NO_TOOLS) {
       throw new HermesTurnError(
-        `Hermes profile "${options.profile}" offers tools, so an isolated run is not possible on it: ${tools.trim().split("\n")[0] ?? ""}`,
+        `Hermes profile "${options.profile}" offers tools, so an isolated run is not possible on it: ${tools2.trim().split("\n")[0] ?? ""}`,
         { kind: "unsupported", code: "isolated_unsupported", sessionId }
       );
     }
@@ -8615,7 +8617,7 @@ async function runIsolatedCodex(opts) {
     cwd: opts.cwd,
     env: childEnv("codex", opts.env ?? process.env)
   });
-  return new Promise((resolve8, reject) => {
+  return new Promise((resolve9, reject) => {
     let settled = false;
     let sessionId;
     let finalText = "";
@@ -8710,7 +8712,7 @@ async function runIsolatedCodex(opts) {
         reject(fatalError);
         return;
       }
-      resolve8({
+      resolve9({
         text: finalText.trim(),
         exitCode: code ?? -1,
         ...sessionId ? { sessionId } : {},
@@ -8822,6 +8824,20 @@ var PROVIDER_CAPABILITIES = Object.freeze({
     images: true,
     failedTurn: "rejects"
   }),
+  grok: frozen({
+    serviceTiers: false,
+    compactionFocus: false,
+    sideFork: false,
+    lastingFork: false,
+    deleteSession: false,
+    mcpStatus: false,
+    mcpElicitation: false,
+    toolHooks: false,
+    permissionCallback: true,
+    readOnlyTurns: false,
+    images: false,
+    failedTurn: "rejects"
+  }),
   agy: frozen({
     serviceTiers: false,
     compactionFocus: true,
@@ -8901,12 +8917,395 @@ async function listAgyModels(executablePath, _cwd, folders = {}) {
   }
 }
 
+// src/grok.ts
+import { spawn as spawn2 } from "node:child_process";
+import { mkdtemp as mkdtemp6, rm as rm6 } from "node:fs/promises";
+import { tmpdir as tmpdir6 } from "node:os";
+import { join as join7, resolve as resolve7 } from "node:path";
+var tools = {
+  read_file: "Read",
+  write: "Write",
+  write_file: "Write",
+  edit_file: "Edit",
+  str_replace: "Edit",
+  run_terminal_command: "Bash",
+  list_dir: "LS",
+  grep: "Grep",
+  glob: "Glob",
+  web_search: "WebSearch",
+  web_fetch: "WebFetch",
+  task: "Agent",
+  skill: "Skill",
+  todo_write: "TodoWrite",
+  tool_search: "ToolSearch"
+};
+function invocation(call) {
+  const meta = call.meta?.["x.ai/tool"];
+  const input3 = call.rawInput ?? call.args ?? {};
+  const raw = isRecord(meta) && typeof meta.name === "string" ? meta.name : call.name ?? call.kind ?? "Tool";
+  if (raw === "use_tool" && typeof input3.tool_name === "string") {
+    const parts = input3.tool_name.split("__");
+    const id = parts.length === 2 ? mcpToolName(parts[0], parts[1]) : void 0;
+    return { callId: call.toolCallId, name: id ?? raw };
+  }
+  const name = Object.hasOwn(tools, raw) ? tools[raw] : raw;
+  const path = input3.target_file ?? input3.file_path ?? input3.path ?? input3.target_directory ?? call.locations?.[0]?.path;
+  const summary = normalizeSummary(
+    name === "Bash" ? input3.command : path ?? input3.query ?? input3.pattern ?? input3.url ?? input3.description
+  );
+  const filePaths = name === "Edit" ? acpPaths(call, [path]) : [];
+  return {
+    callId: call.toolCallId,
+    name,
+    input: input3,
+    ...summary ? { summary } : {},
+    ...filePaths.length ? { filePaths } : {}
+  };
+}
+function failure(error) {
+  if (error instanceof ProviderTurnError || error instanceof AbortError || error instanceof TimeoutError || error instanceof MissingCliError)
+    return error;
+  const code = isRecord(error) ? error.code : null;
+  const message = error instanceof Error ? error.message : "";
+  if (code === 429 || /quota|rate.?limit|usage limit/i.test(message))
+    return new ProviderTurnError("grok", "Grok usage limit reached.", { kind: "usage_limit", cause: error });
+  if (code === 401 || /authentication required|not logged in|unauthenticated/i.test(message)) return loginError(error);
+  const retryable = typeof code === "number" && [408, 500, 502, 503, 504].includes(code) || /temporarily unavailable|service unavailable|connection (?:reset|refused)|timed out/i.test(message);
+  return new ProviderTurnError(
+    "grok",
+    retryable ? "Grok Build is temporarily unavailable. Try again." : "Grok Build could not complete the request.",
+    {
+      retryable,
+      cause: error,
+      ...typeof code === "number" ? { code } : {}
+    }
+  );
+}
+function loginError(cause) {
+  return new ProviderTurnError("grok", "Sign in to Grok Build.", { kind: "auth_required", cause });
+}
+async function connect(options) {
+  if (options.signal?.aborted) throw new AbortError();
+  const args = ["--no-auto-update", "--no-memory"];
+  if (options.appendSystemPrompt) args.push(`--rules=${options.appendSystemPrompt}`);
+  args.push("agent", "--no-leader");
+  if (options.model && options.model !== "default") args.push("--model", options.model);
+  if (options.effort) args.push("--reasoning-effort", options.effort);
+  args.push("stdio");
+  const proc = startJsonRpcProcess({
+    cli: "grok",
+    label: "Grok Build",
+    cwd: resolve7(options.cwd),
+    command: options.executablePath ?? "grok",
+    args,
+    env: childEnv("grok", options.env),
+    spawnFn: options.spawnFn ?? spawn2,
+    jsonrpcField: true,
+    requestTimeoutMs: 3e4
+  });
+  const { client } = proc;
+  const abort = () => client.close();
+  options.signal?.addEventListener("abort", abort, { once: true });
+  const close = async () => {
+    options.signal?.removeEventListener("abort", abort);
+    client.close();
+    await proc.whenExited;
+  };
+  try {
+    const response = await client.request("initialize", {
+      protocolVersion: 1,
+      clientInfo: { name: "agent-cli-runner", version: "1" },
+      clientCapabilities: { mcp: { http: true } }
+    });
+    if (!isRecord(response) || response.protocolVersion !== 1 || !isRecord(response.agentCapabilities)) {
+      throw new ProviderTurnError("grok", "Unsupported Grok ACP version.", { kind: "unsupported" });
+    }
+    if (!Array.isArray(response.authMethods) || !response.authMethods.some((method) => isRecord(method) && method.id === "cached_token"))
+      throw loginError();
+    await client.request("authenticate", { methodId: "cached_token", _meta: { headless: true } });
+    return { client, close, capabilities: response.agentCapabilities };
+  } catch (e) {
+    await close();
+    throw options.signal?.aborted ? new AbortError() : failure(e);
+  } finally {
+    options.signal?.removeEventListener("abort", abort);
+  }
+}
+async function checkGrokLogin(options) {
+  try {
+    const connection = await connect(options);
+    await connection.close();
+    return true;
+  } catch (e) {
+    if (e instanceof ProviderTurnError && e.kind === "auth_required") return false;
+    throw e;
+  }
+}
+function modelsOf(session) {
+  const config = parseConfigOptions(session.configOptions) ?? [];
+  const model = findOption(config, "model");
+  const effort = findOption(config, "thought_level");
+  const models = isRecord(session.models) ? session.models : {};
+  const current = model?.currentValue ?? models.currentModelId;
+  const choices = model?.values.length ? model.values : (Array.isArray(models.availableModels) ? models.availableModels : []).filter(isRecord).map((m) => ({ value: m.modelId, name: m.name }));
+  return choices.flatMap(
+    ({ value, name }) => typeof value === "string" ? [
+      {
+        id: value,
+        label: typeof name === "string" ? name : value,
+        isCurrent: value === current,
+        efforts: value === current && effort ? effort.values.map((e) => e.value) : [],
+        ...value === current && effort?.currentValue ? { defaultEffort: effort.currentValue } : {}
+      }
+    ] : []
+  );
+}
+function createGrokSession(options) {
+  return openSession4(options, false);
+}
+async function openSession4(options, discovering) {
+  const { client, close, capabilities } = await connect(options);
+  const abort = () => client.close();
+  options.signal?.addEventListener("abort", abort, { once: true });
+  try {
+    if (options.signal?.aborted) throw new AbortError();
+    const id = options.resumeSessionId;
+    if (id && !capabilities.loadSession)
+      throw new ProviderTurnError("grok", "This Grok version cannot resume sessions.", { kind: "unsupported" });
+    const transports = capabilities.mcpCapabilities;
+    for (const server of options.mcpServers ?? []) {
+      if ("url" in server && (!isRecord(transports) || transports[server.type] !== true)) {
+        throw new ProviderTurnError("grok", "Grok does not support the requested MCP transport.", {
+          kind: "unsupported"
+        });
+      }
+    }
+    const opened = await client.request(id ? "session/load" : "session/new", {
+      cwd: resolve7(options.cwd),
+      mcpServers: acpMcpServers(options.mcpServers ?? []),
+      ...id ? { sessionId: id } : {}
+    }).catch((error) => {
+      if (id && error instanceof Error && /session (?:not found|does not exist)/i.test(error.message)) {
+        throw new ProviderTurnError("grok", "Grok session not found.", { code: "session_not_found", cause: error });
+      }
+      throw error;
+    });
+    if (!isRecord(opened)) throw new ProviderTurnError("grok", "Grok returned an invalid session response.");
+    const sessionId = id ?? opened.sessionId;
+    if (typeof sessionId !== "string" || !sessionId || opened.sessionId && sessionId !== opened.sessionId)
+      throw new ProviderTurnError("grok", "Grok returned a missing or mismatched session ID.");
+    const modelOption = findOption(parseConfigOptions(opened.configOptions) ?? [], "model");
+    const models = discovering && modelOption?.values.length ? await discoverAcpModels(client, sessionId, opened.configOptions, {
+      skipFailedModels: true,
+      fail: (message) => new ProviderTurnError("grok", message)
+    }) : modelsOf(opened);
+    const selected = models.find((m) => m.isCurrent)?.id;
+    if (options.model && options.model !== "default" && selected !== options.model)
+      throw new ProviderTurnError("grok", "Grok did not select the requested model.");
+    let closed = false, used = false;
+    client.onClose(() => {
+      closed = true;
+    });
+    return {
+      sessionId,
+      models,
+      close,
+      onClose: client.onClose,
+      get closed() {
+        return closed;
+      },
+      async runTurn(turn) {
+        if (closed || used) throw new Error("Grok session already used");
+        used = true;
+        if (turn.signal?.aborted) throw new AbortError();
+        const ended = new AbortController();
+        const calls = /* @__PURE__ */ new Map();
+        const completed = /* @__PURE__ */ new Set();
+        let traceId = 0;
+        let buffer = "", last = "", usage;
+        const flush = () => {
+          const text3 = buffer;
+          buffer = "";
+          if (text3) {
+            last = text3;
+            safeCallback(() => turn.onAssistantText?.(text3));
+          }
+        };
+        const offStderr = turn.onStderr ? client.onStderr(turn.onStderr) : void 0;
+        const offRequests = client.onServerRequest(async ({ method, params }) => {
+          if (method !== "session/request_permission" || !isRecord(params) || params.sessionId !== sessionId || !isRecord(params.toolCall))
+            return ACP_CANCELLED;
+          const call = mergeAcpToolCall(calls.get(String(params.toolCall.toolCallId))?.call, params.toolCall);
+          if (!call) return ACP_CANCELLED;
+          return askAcpPermission({
+            kind: "approval",
+            toolCall: invocation(call),
+            choices: permissionOptions(params.options),
+            ended: ended.signal,
+            ...turn.onPermissionRequest ? { callback: turn.onPermissionRequest } : {}
+          });
+        });
+        const offNotifications = client.onNotification((method, params) => {
+          if (method !== "session/update" || ended.signal.aborted || !isRecord(params) || params.sessionId !== sessionId || !isRecord(params.update))
+            return;
+          const u = params.update;
+          switch (u.sessionUpdate) {
+            case "agent_message_chunk": {
+              const text3 = acpChunkText(u);
+              buffer += text3;
+              if (text3) safeCallback(() => turn.onAssistantTextDelta?.(text3));
+              break;
+            }
+            case "agent_thought_chunk": {
+              const text3 = acpChunkText(u);
+              if (text3) {
+                flush();
+                safeCallback(() => turn.onThinkingDelta?.(text3));
+              }
+              break;
+            }
+            case "tool_call":
+            case "tool_call_update": {
+              const prev = calls.get(String(u.toolCallId));
+              const call = mergeAcpToolCall(prev?.call, u);
+              if (!call || completed.has(call.toolCallId)) break;
+              const original = prev?.original ?? invocation(call);
+              if (!prev) {
+                if (original.name === "Edit" || original.name === "use_tool") original.traceId = ++traceId;
+                flush();
+                safeCallback(() => turn.onToolUse?.(original));
+              }
+              if (!isTerminalToolStatus(call.status)) {
+                calls.set(call.toolCallId, { call, original });
+                break;
+              }
+              completed.add(call.toolCallId);
+              calls.delete(call.toolCallId);
+              const result = acpToolResult(call);
+              if (result && original.traceId !== void 0) {
+                const { input: _input, ...final } = invocation(call);
+                const resolved = original.name === "use_tool" && final.name.startsWith("mcp__");
+                const morePaths = final.name === "Edit" && (final.filePaths?.length ?? 0) > (original.filePaths?.length ?? 0);
+                if (resolved || morePaths) result.refinedUse = { ...final, traceId: original.traceId };
+              }
+              if (result) safeCallback(() => turn.onToolResult?.(result));
+              break;
+            }
+            case "plan": {
+              const plan = acpPlanToolUse(sessionId, u);
+              if (plan) {
+                flush();
+                safeCallback(() => turn.onToolUse?.(plan));
+              }
+              break;
+            }
+            case "usage_update": {
+              const snapshot = acpUsage(u, selected);
+              usage = snapshot;
+              safeCallback(() => turn.onUsage?.(snapshot));
+              break;
+            }
+            case "turn_completed":
+              usage = acpFinalUsage(usage, u.usage, selected);
+              break;
+          }
+        });
+        let forceClose;
+        const cancel = () => {
+          if (ended.signal.aborted) return;
+          ended.abort();
+          client.notify("session/cancel", { sessionId });
+          forceClose = setTimeout(() => client.close(), 3e3).unref();
+        };
+        const timeout = turn.timeoutMs ? setTimeout(cancel, turn.timeoutMs) : void 0;
+        turn.signal?.addEventListener("abort", cancel, { once: true });
+        try {
+          safeCallback(() => turn.onSessionId?.(sessionId));
+          if (ended.signal.aborted) throw new AbortError();
+          const result = await client.request(
+            "session/prompt",
+            { sessionId, prompt: [{ type: "text", text: turn.prompt }] },
+            null
+          );
+          if (ended.signal.aborted) throw new AbortError();
+          flush();
+          if (!isRecord(result) || result.stopReason !== "end_turn")
+            throw new ProviderTurnError("grok", "Grok stopped before completing the turn.");
+          usage = acpFinalUsage(usage, result.usage, selected);
+          if (usage) safeCallback(() => turn.onUsage?.(usage));
+          return { text: last, exitCode: 0, sessionId, ...usage ? { usage } : {} };
+        } catch (e) {
+          if (ended.signal.aborted) throw turn.signal?.aborted ? new AbortError() : new TimeoutError();
+          throw failure(e);
+        } finally {
+          ended.abort();
+          clearTimeout(timeout);
+          clearTimeout(forceClose);
+          offStderr?.();
+          offRequests();
+          offNotifications();
+          turn.signal?.removeEventListener("abort", cancel);
+        }
+      }
+    };
+  } catch (e) {
+    await close();
+    throw options.signal?.aborted ? new AbortError() : failure(e);
+  } finally {
+    options.signal?.removeEventListener("abort", abort);
+  }
+}
+async function runGrok(options) {
+  const { signal, timeoutMs, ...rest } = options;
+  if (signal?.aborted) throw new AbortError();
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  const deadline = timeoutMs === void 0 ? void 0 : setTimeout(abort, timeoutMs);
+  let session;
+  try {
+    session = await createGrokSession({ ...rest, signal: controller.signal });
+    return await session.runTurn({ ...rest, signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted && !signal?.aborted) throw runTimedOut("grok", timeoutMs);
+    throw error;
+  } finally {
+    clearTimeout(deadline);
+    signal?.removeEventListener("abort", abort);
+    await session?.close();
+  }
+}
+async function listGrokModels(options) {
+  const { cwd, env = process.env, executablePath = "grok", spawnFn, signal } = options;
+  const command = resolveExecutable(executablePath, env, { cwd }) ?? executablePath;
+  const folder = await mkdtemp6(join7(tmpdir6(), "agent-cli-runner-grok-models-"));
+  try {
+    const session = await openSession4(
+      {
+        cwd: folder,
+        env,
+        executablePath: command,
+        ...spawnFn ? { spawnFn } : {},
+        ...signal ? { signal } : {}
+      },
+      true
+    );
+    try {
+      return session.models;
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await rm6(folder, { recursive: true, force: true });
+  }
+}
+
 // src/opencode-models.ts
-import { resolve as resolve7 } from "node:path";
+import { resolve as resolve8 } from "node:path";
 var DISCOVERY_TIMEOUT_MS3 = 3e4;
 var CLOSE_TIMEOUT_MS4 = 5e3;
 async function listOpencodeModels(executablePath, folder, options = {}) {
-  const cwd = resolve7(folder);
+  const cwd = resolve8(folder);
   const env = opencodeChildEnv(options.env ?? process.env, opencodeLaunch({ role: "session" }));
   const launch = { executablePath, cwd, env, ...options.spawnFn ? { spawnFn: options.spawnFn } : {} };
   const start = (signal) => startOpencodeAcp({ ...launch, signal });
@@ -9043,6 +9442,7 @@ function createModelCatalogService(config = {}, deps = {}) {
   const discoverCodex = deps.listCodexModels ?? listCodexModels;
   const discoverClaude = deps.getClaudeCapabilities ?? readClaudeCliCapabilities;
   const discoverAgy = deps.listAgyModels ?? listAgyModels;
+  const discoverGrok = deps.listGrokModels ?? listGrokModels;
   const discoverOpencode = deps.listOpencodeModels ?? listOpencodeModels;
   const discoverHermes = deps.listHermesModels ?? listHermesModels;
   const now = deps.now ?? (() => /* @__PURE__ */ new Date());
@@ -9224,6 +9624,15 @@ function createModelCatalogService(config = {}, deps = {}) {
           return agyCatalog(cwd);
         case "opencode":
           return opencodeCatalog(cwd);
+        case "grok":
+          return acpCatalog({
+            provider,
+            agent: "Grok Build",
+            source: { acp: "grok-acp", config: "grok-config" },
+            configuredModel: void 0,
+            requireModels: true,
+            discover: () => discoverGrok({ cwd, executablePath: config.grokPath ?? "grok", env: config.grokEnv ?? process.env })
+          });
         case "hermes":
           return hermesCatalog(cwd);
       }
@@ -9256,7 +9665,7 @@ function createModelCatalogService(config = {}, deps = {}) {
 // src/agy-release.ts
 import { realpath as realpath2 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { basename, dirname, join as join7 } from "node:path";
+import { basename, dirname, join as join8 } from "node:path";
 
 // src/homebrew.ts
 import { realpath } from "node:fs/promises";
@@ -9328,7 +9737,7 @@ async function resolveAgyInstall(executable, env) {
   const cask = homebrewCaskAt(real);
   if (cask) return cask.cask === "antigravity-cli" ? { kind: "homebrew", ...cask } : { kind: "unknown" };
   const home = env.HOME ?? homedir2();
-  const binDir = await realpath2(join7(home, ".local", "bin")).catch(() => void 0);
+  const binDir = await realpath2(join8(home, ".local", "bin")).catch(() => void 0);
   if (binDir && basename(real) === "agy" && dirname(real) === binDir) return { kind: "native" };
   return { kind: "unknown" };
 }
@@ -9336,7 +9745,7 @@ async function resolveAgyInstall(executable, env) {
 // src/claude-install.ts
 import { realpath as realpath3 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
-import { join as join8 } from "node:path";
+import { join as join9 } from "node:path";
 
 // src/npm-global.ts
 function nonNpmGlobalManagerAt(rawPath) {
@@ -9426,7 +9835,7 @@ function classifyClaudeInstall(realPath, doctor) {
 }
 async function isNativeClaudePath(realPath, env) {
   const rawHome = env.HOME ?? env.USERPROFILE ?? homedir3();
-  const versionsDir = await realpath3(join8(rawHome, ".local", "share", "claude", "versions")).catch(() => void 0);
+  const versionsDir = await realpath3(join9(rawHome, ".local", "share", "claude", "versions")).catch(() => void 0);
   if (!versionsDir) return false;
   const normalizedReal = realPath.replaceAll("\\", "/");
   const normalizedDir = versionsDir.replaceAll("\\", "/").replace(/\/+$/, "");
@@ -9444,7 +9853,7 @@ async function resolveClaudeInstall(executable, env, doctorOutput) {
 // src/codex-install.ts
 import { realpath as realpath4 } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 var CODEX_GITHUB_LATEST_URL = "https://github.com/openai/codex/releases/latest";
 var CODEX_NPM_LATEST_URL = "https://registry.npmjs.org/@openai/codex/latest";
 var CODEX_NPM_PACKAGE = "@openai/codex";
@@ -9468,7 +9877,7 @@ async function resolveCodexInstall(executable, env) {
   const real = await resolveRealPath(executable, env);
   if (!real) return { kind: "other" };
   const rawHome = env.HOME ?? env.USERPROFILE ?? homedir4();
-  const rawCodexHome = env.CODEX_HOME || join9(rawHome, ".codex");
+  const rawCodexHome = env.CODEX_HOME || join10(rawHome, ".codex");
   const codexHome = await realpath4(rawCodexHome).catch(() => rawCodexHome);
   return codexInstallAt(real, codexHome);
 }
@@ -9476,7 +9885,7 @@ async function resolveCodexInstall(executable, env) {
 // src/opencode-install.ts
 import { realpath as realpath5, stat as stat3 } from "node:fs/promises";
 import { homedir as homedir5 } from "node:os";
-import { dirname as dirname2, join as join10 } from "node:path";
+import { dirname as dirname2, join as join11 } from "node:path";
 var OPENCODE_NPM_PACKAGE = "@opencode/cli";
 var OPENCODE_NPM_URL = `https://registry.npmjs.org/${OPENCODE_NPM_PACKAGE}`;
 function opencodeInstallAt(real, home) {
@@ -9490,11 +9899,11 @@ function opencodeInstallAt(real, home) {
 var isDirectory = (path) => stat3(path).then((info) => info.isDirectory(), () => false);
 async function windowsPackagePath(shim) {
   const dir = dirname2(shim);
-  const beside = join10(dir, "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
-  if (await isDirectory(beside)) return join10(beside, "bin", "opencode");
+  const beside = join11(dir, "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
+  if (await isDirectory(beside)) return join11(beside, "bin", "opencode");
   if (dir.replaceAll("\\", "/").endsWith("/.bun/bin")) {
-    const global = join10(dir, "..", "install", "global", "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
-    if (await isDirectory(global)) return join10(global, "bin", "opencode");
+    const global = join11(dir, "..", "install", "global", "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
+    if (await isDirectory(global)) return join11(global, "bin", "opencode");
   }
   return void 0;
 }
@@ -9510,8 +9919,8 @@ async function resolveOpencodeInstall(executable, env, { platform = process.plat
   }
   const real = await resolveRealPath(executable, env);
   if (!real) return { kind: "unknown" };
-  const curlDir = await realpath5(join10(rawHome, ".opencode", "bin")).catch(() => void 0);
-  if (curlDir && real === join10(curlDir, "opencode")) return { kind: "curl" };
+  const curlDir = await realpath5(join11(rawHome, ".opencode", "bin")).catch(() => void 0);
+  if (curlDir && real === join11(curlDir, "opencode")) return { kind: "curl" };
   return opencodeInstallAt(real, home);
 }
 function stableVersion(value) {
@@ -9784,9 +10193,9 @@ function createProviderUpdateService(config = {}, deps = {}) {
   const agyInstall = deps.resolveAgyInstall ?? resolveAgyInstall;
   const opencodeInstall = deps.resolveOpencodeInstall ?? resolveOpencodeInstall;
   const brewQueue = createBrewQueue();
-  async function resolved(resolve8, fallback) {
+  async function resolved(resolve9, fallback) {
     try {
-      return await resolve8();
+      return await resolve9();
     } catch {
       return fallback;
     }
@@ -9821,6 +10230,7 @@ function createProviderUpdateService(config = {}, deps = {}) {
       }
       return unknownStatus(provider, checkedAt, "check_failed");
     }
+    if (command.exitCode !== 0) return unknownStatus(provider, checkedAt, "check_failed");
     return parseVersion2(combinedOutput(command.stdout, command.stderr)) ?? unknownStatus(provider, checkedAt, "version_unavailable");
   }
   async function latestCodex(install) {
@@ -10020,6 +10430,12 @@ function createProviderUpdateService(config = {}, deps = {}) {
         return checkAgy(checkedAt);
       case "opencode":
         return checkOpencode(checkedAt);
+      case "grok": {
+        const installed = await installedVersion(provider, executableFor(provider), childEnv(provider, config.grokEnv ?? baseEnv), checkedAt);
+        if ("state" in installed) return installed;
+        const latest = await latestFrom("https://x.ai/cli/unified/latest", parseVersion2);
+        return compared(provider, installed, latest, "stable", checkedAt);
+      }
       case "hermes":
         return checkHermes(checkedAt);
     }
@@ -10036,6 +10452,8 @@ function createProviderUpdateService(config = {}, deps = {}) {
         return config.opencodePath ?? "opencode";
       case "hermes":
         return config.hermesPath ?? "hermes";
+      case "grok":
+        return config.grokPath ?? "grok";
     }
   }
   function refusal(provider, reason, error, output = "") {
@@ -10290,6 +10708,8 @@ function createProviderUpdateService(config = {}, deps = {}) {
         return applyOpencode(executable, env);
       case "hermes":
         return applyHermes(executable, env);
+      case "grok":
+        return refusal(provider, "unsupported_installation", "Update Grok through its installer.");
     }
   };
   return {
@@ -10299,7 +10719,8 @@ function createProviderUpdateService(config = {}, deps = {}) {
       check("codex"),
       check("agy"),
       check("opencode"),
-      check("hermes")
+      check("hermes"),
+      check("grok")
     ]),
     apply
   };
@@ -10335,6 +10756,7 @@ export {
   SteerRejectedError,
   TimeoutError,
   UnsupportedServerRequestError,
+  checkGrokLogin,
   collectCodexModels,
   contextWindowForModel,
   createAgySession,
@@ -10343,6 +10765,7 @@ export {
   createClaudeTurnTranslator,
   createCodexAppServerClient,
   createCodexAppServerSession,
+  createGrokSession,
   createHermesSession,
   createModelCatalogService,
   createOpencodeSession,
@@ -10354,11 +10777,13 @@ export {
   forkCodexThread,
   forkHermesSession,
   forkOpencodeSession,
+  listGrokModels,
   listHermesModels,
   parseClaudeCliHelp,
   runAgy,
   runClaude,
   runCodex,
+  runGrok,
   runHermes,
   runOpencode
 };

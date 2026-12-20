@@ -15,6 +15,7 @@
 
 import type { AcpModelDescriptor } from "./acp-config.js";
 import { listAgyModels, type AgyDiscoveryFolders, type AgyModelDescriptor } from "./agy-models.js";
+import { listGrokModels } from "./grok.js";
 import { listOpencodeModels, type OpencodeModelDescriptor } from "./opencode-models.js";
 import { listHermesModels, type HermesModelDescriptor, type ListHermesModelsOptions } from "./hermes-models.js";
 import { createCodexAppServerClient } from "./codex-client.js";
@@ -56,6 +57,8 @@ export interface ModelCatalog {
     | "claude-fallback"
     | "agy-acp"
     | "agy-config"
+    | "grok-acp"
+    | "grok-config"
     | "opencode-acp"
     | "opencode-config"
     | "hermes-acp"
@@ -115,6 +118,8 @@ export interface ModelCatalogService {
 }
 
 export interface ModelCatalogConfig {
+  grokPath?: string;
+  grokEnv?: NodeJS.ProcessEnv;
   /** Codex binary for `model/list` discovery. Defaults to "codex" on PATH. */
   codexPath?: string;
   /** Claude binary for `--help` discovery. Defaults to "claude" on PATH. */
@@ -155,6 +160,7 @@ export interface ModelCatalogDeps {
   listCodexModels?: (executablePath: string, cwd: string) => Promise<CodexModelDescriptor[]>;
   getClaudeCapabilities?: (executablePath: string, cwd: string) => Promise<ClaudeCliCapabilities>;
   listAgyModels?: (executablePath: string, cwd: string, folders?: AgyDiscoveryFolders) => Promise<AgyModelDescriptor[]>;
+  listGrokModels?: typeof listGrokModels;
   listOpencodeModels?: (executablePath: string, cwd: string) => Promise<OpencodeModelDescriptor[]>;
   listHermesModels?: (executablePath: string, cwd: string, options?: ListHermesModelsOptions) => Promise<HermesModelDescriptor[]>;
   now?: () => Date;
@@ -281,6 +287,7 @@ export function createModelCatalogService(
   const discoverCodex = deps.listCodexModels ?? listCodexModels;
   const discoverClaude = deps.getClaudeCapabilities ?? readClaudeCliCapabilities;
   const discoverAgy = deps.listAgyModels ?? listAgyModels;
+  const discoverGrok = deps.listGrokModels ?? listGrokModels;
   const discoverOpencode = deps.listOpencodeModels ?? listOpencodeModels;
   const discoverHermes = deps.listHermesModels ?? listHermesModels;
   const now = deps.now ?? (() => new Date());
@@ -377,7 +384,7 @@ export function createModelCatalogService(
    * one it is an error when `requireModels` says so, and otherwise a catalog
    * of the "default" entry alone. */
   const acpCatalog = async (input: {
-    provider: "agy" | "opencode" | "hermes";
+    provider: "agy" | "opencode" | "hermes" | "grok";
     agent: string;
     source: { acp: ModelCatalog["source"]; config: ModelCatalog["source"] };
     configuredModel: string | undefined;
@@ -504,6 +511,12 @@ export function createModelCatalogService(
           return agyCatalog(cwd);
         case "opencode":
           return opencodeCatalog(cwd);
+        case "grok":
+          return acpCatalog({
+            provider, agent: "Grok Build", source: { acp: "grok-acp", config: "grok-config" },
+            configuredModel: undefined, requireModels: true,
+            discover: () => discoverGrok({ cwd, executablePath: config.grokPath ?? "grok", env: config.grokEnv ?? process.env }),
+          });
         case "hermes":
           return hermesCatalog(cwd);
       }

@@ -312,6 +312,19 @@ describe("provider update service", () => {
     });
   });
 
+  it("treats an unsuccessful Grok version probe as a failed check", async () => {
+    const deps = makeDeps({ "grok --version": result("grok 2.0.25", { exitCode: 1 }) });
+    expect(await createProviderUpdateService({}, deps).check("grok")).toMatchObject({ state: "unknown", reason: "check_failed" });
+  });
+
+  it("checks Grok against the stable feed and leaves updates to the host", async () => {
+    const service = createProviderUpdateService({ grokPath: "my-grok" }, makeDeps({
+      "my-grok --version": result("grok 2.0.25"),
+    }, { "https://x.ai/cli/unified/latest": "2.0.26" }));
+    expect(await service.check("grok")).toMatchObject({ state: "update_available", latestVersion: "2.0.26" });
+    expect(await service.apply("grok")).toMatchObject({ ok: false, reason: "unsupported_installation" });
+  });
+
   it("checks every provider independently when one fails", async () => {
     const deps = makeDeps({
       "claude --version": new Error("Claude probe failed"),
@@ -321,7 +334,7 @@ describe("provider update service", () => {
 
     const statuses = await createProviderUpdateService({}, deps).checkAll();
 
-    expect(statuses).toHaveLength(5);
+    expect(statuses).toHaveLength(6);
     expect(statuses[0]).toMatchObject({
       provider: "claude",
       state: "unknown",

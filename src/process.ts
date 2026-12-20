@@ -68,6 +68,8 @@ function strippedEnvVars(cli: AgentProvider): readonly string[] {
       return AGY_STRIPPED_ENV_VARS;
     case "opencode":
       return OPENCODE_STRIPPED_ENV_VARS;
+    case "grok":
+      return ["XAI_API_KEY", "GROK_AUTH", "GROK_API_KEY", "CURSOR_API_KEY", "CURSOR_AUTH_TOKEN", "CURSOR_AUTH_TOKEN_FILE", "CURSOR_SERVICE_ACCOUNT_KEY", "GROK_XAI_API_BASE_URL", "GROK_MODELS_BASE_URL", "GROK_MODELS_LIST_URL", "GROK_DEFAULT_MODEL", "CURSOR_AGENT"];
     case "hermes":
       return HERMES_STRIPPED_ENV_VARS;
   }

@@ -203,3 +203,5 @@ export type { ClaudeChannel, ClaudeInstall } from "./claude-install.js";
 export type { AgyInstall } from "./agy-release.js";
 export type { OpencodeInstall } from "./opencode-install.js";
 export type { HermesInstall } from "./hermes-install.js";
+export { createGrokSession, runGrok, listGrokModels, checkGrokLogin } from "./grok.js";
+export type { GrokSession, GrokOptions, GrokTurn } from "./grok.js";

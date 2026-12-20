@@ -100,6 +100,8 @@ export interface ProviderUpdateServiceConfig {
   agyPath?: string;
   opencodePath?: string;
   hermesPath?: string;
+  grokPath?: string;
+  grokEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -486,6 +488,7 @@ export function createProviderUpdateService(
       }
       return unknownStatus(provider, checkedAt, "check_failed");
     }
+    if (command.exitCode !== 0) return unknownStatus(provider, checkedAt, "check_failed");
     return parseVersion(combinedOutput(command.stdout, command.stderr))
       ?? unknownStatus(provider, checkedAt, "version_unavailable");
   }
@@ -734,6 +737,12 @@ export function createProviderUpdateService(
         return checkAgy(checkedAt);
       case "opencode":
         return checkOpencode(checkedAt);
+      case "grok": {
+        const installed = await installedVersion(provider, executableFor(provider), childEnv(provider, config.grokEnv ?? baseEnv), checkedAt);
+        if ("state" in installed) return installed;
+        const latest = await latestFrom("https://x.ai/cli/unified/latest", parseVersion);
+        return compared(provider, installed, latest, "stable", checkedAt);
+      }
       case "hermes":
         return checkHermes(checkedAt);
     }
@@ -751,6 +760,8 @@ export function createProviderUpdateService(
         return config.opencodePath ?? "opencode";
       case "hermes":
         return config.hermesPath ?? "hermes";
+      case "grok":
+        return config.grokPath ?? "grok";
     }
   }
 
@@ -1078,6 +1089,8 @@ export function createProviderUpdateService(
         return applyOpencode(executable, env);
       case "hermes":
         return applyHermes(executable, env);
+      case "grok":
+        return refusal(provider, "unsupported_installation", "Update Grok through its installer.");
     }
   };
 
@@ -1089,6 +1102,7 @@ export function createProviderUpdateService(
       check("agy"),
       check("opencode"),
       check("hermes"),
+      check("grok"),
     ]),
     apply,
   };

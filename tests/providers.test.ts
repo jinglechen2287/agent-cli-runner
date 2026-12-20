@@ -14,6 +14,11 @@ describe("PROVIDER_CAPABILITIES", () => {
         mcpStatus: true, mcpElicitation: true, toolHooks: false, permissionCallback: false,
         readOnlyTurns: true, images: true, failedTurn: "rejects",
       },
+      grok: {
+        serviceTiers: false, compactionFocus: false, sideFork: false, lastingFork: false, deleteSession: false,
+        mcpStatus: false, mcpElicitation: false, toolHooks: false, permissionCallback: true,
+        readOnlyTurns: false, images: false, failedTurn: "rejects",
+      },
       agy: {
         serviceTiers: false, compactionFocus: true, sideFork: false, lastingFork: false, deleteSession: false,
         mcpStatus: false, mcpElicitation: false, toolHooks: false, permissionCallback: true,

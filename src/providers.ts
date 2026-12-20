@@ -4,7 +4,7 @@
  * host policy (which turns a product allows, say) stays with the host.
  */
 
-export type AgentProvider = "claude" | "codex" | "agy" | "opencode" | "hermes";
+export type AgentProvider = "claude" | "codex" | "agy" | "opencode" | "hermes" | "grok";
 
 /** What this library can do with one CLI. */
 export interface ProviderCapabilities {
@@ -72,6 +72,20 @@ export const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<Prov
       permissionCallback: false,
       readOnlyTurns: true,
       images: true,
+      failedTurn: "rejects",
+    }),
+    grok: frozen({
+      serviceTiers: false,
+      compactionFocus: false,
+      sideFork: false,
+      lastingFork: false,
+      deleteSession: false,
+      mcpStatus: false,
+      mcpElicitation: false,
+      toolHooks: false,
+      permissionCallback: true,
+      readOnlyTurns: false,
+      images: false,
       failedTurn: "rejects",
     }),
     agy: frozen({

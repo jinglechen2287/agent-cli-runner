@@ -1,6 +1,6 @@
 # agent-cli-runner
 
-Stream [Claude Code](https://claude.com/claude-code), [Codex app-server](https://developers.openai.com/codex/app-server) the [Antigravity CLI](https://antigravity.google/product/antigravity-cli) (`agy`), [OpenCode](https://opencode.ai) 2.x and [Hermes Agent](https://github.com/NousResearch/hermes-agent) 0.23.5+ from Node or Bun: session resume, tool events, live usage, and abort/timeout handling. Claude runs over the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) — the package's runtime dependency, along with the SDK's peers (`zod`, `@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`) — against your installed `claude` binary.
+Stream [Claude Code](https://claude.com/claude-code), [Codex app-server](https://developers.openai.com/codex/app-server), the [Antigravity CLI](https://antigravity.google/product/antigravity-cli) (`agy`), [OpenCode](https://opencode.ai) 2.x, Grok Build and [Hermes Agent](https://github.com/NousResearch/hermes-agent) 0.23.5+ from Node or Bun: session resume, tool events, live usage, and abort/timeout handling. Claude runs over the [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) — the package's runtime dependency, along with the SDK's peers (`zod`, `@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`) — against your installed `claude` binary.
 
 Extracted from two apps that each talked to both CLIs; this package is the shared protocol layer.
 
@@ -13,9 +13,9 @@ pnpm add agent-cli-runner@github:jinglechen2287/agent-cli-runner
 bun add agent-cli-runner@github:jinglechen2287/agent-cli-runner
 ```
 
-Requires Node ≥ 18.14 (or Bun — it uses `node:child_process`, which Bun implements) and the `claude` / `codex` / `agy` / `opencode` / `hermes` binaries on `PATH` (or pass `executablePath`). OpenCode must be 2.x (`npm install -g @opencode/cli`). Hermes must be 0.23.5 or newer (`hermes update`).
+Requires Node ≥ 18.14 (or Bun — it uses `node:child_process`, which Bun implements) and the `claude` / `codex` / `agy` / `opencode` / `hermes` / `grok` binaries on `PATH` (or pass `executablePath`). OpenCode must be 2.x (`npm install -g @opencode/cli`). Hermes must be 0.23.5 or newer (`hermes update`).
 
-Upgrading past 0.10: the provider unions gained `"hermes"`, and `checkAll()` returns five statuses. An exhaustive switch over a provider needs a `"hermes"` case.
+Upgrading past 0.10 adds `"hermes"` and `"grok"` to the provider unions. Handle both in exhaustive switches. `checkAll()` now returns six statuses.
 
 Upgrading past 0.9: the provider unions gained `"opencode"`, and `checkAll()` returns four statuses. An exhaustive switch over a provider needs an `"opencode"` case.
 
@@ -271,6 +271,12 @@ Options: `profile` (`hermes -p <profile>`: its own config, tools and sessions), 
 - **Models.** The catalog lists every configured provider's models from a throwaway session in a temp folder, which is deleted afterwards, with Hermes's one list of efforts for each. Only the current model lists its service tiers, since Hermes shows the tiers of the selected model alone. It accepts unlisted models (`supportsCustomModel`). `hermesProfile` picks the profile.
 
 Not supported for Hermes: `onMcpStatus` (Hermes reports no MCP connection state over ACP; a server that fails to connect is left out of the session); read-only turns (modes gate file edits only, and the profile fixes the tool list when a session is created); `appendSystemPrompt` (ACP ignores it: put instructions in `HERMES.md` or `AGENTS.md` in the session's `cwd`, or a profile's `agent.system_prompt`); subagent updates (Hermes's ACP layer drops them, so `delegate_task` is an ordinary `Task` tool); compactions Hermes starts on its own mid-turn; tool hooks; reasoning text. Only macOS has been tested live; on Windows, check that stopping a viewer leaves the gateway running.
+
+### Grok Build
+
+Use `runGrok({ cwd, prompt })` with the unified `grok` CLI and a cached device login. Pass the same `env.GROK_HOME` to `checkGrokLogin`, `listGrokModels` and each run to use a separate profile. The runner strips API key overrides. The host owns installation, updates and sandboxing.
+
+Each `createGrokSession` opens a private ACP process for one turn. Call `close()` in a `finally` block. To continue, pass the returned `sessionId` as `resumeSessionId` when opening the next process. Supply fresh MCP server addresses for each turn. The host can answer permission requests with `onPermissionRequest`.
 
 ### Provider capabilities
 
