@@ -22,6 +22,8 @@ export interface AgyChildState {
   /** The subagent's newest report. */
   summary?: string;
   reportedAt?: number;
+  /** Timestamp of the newest parent `send_message` in this launch's span. */
+  latestFollowUpAt?: number;
 }
 
 /** The newest `limit` JSON records in `dir`, `MAX_FILES` unless given: a session's inbox only grows, and the reports that matter are the latest ones. */
@@ -66,23 +68,42 @@ function timeOf(message: Record<string, unknown>): number {
   return typeof message.timestamp === "string" ? Date.parse(message.timestamp) : Number.NaN;
 }
 
-/** What `childId` reported in a parent-inbox message, if it is a report:
- * the child's own message, or agy's notice that the child went idle, which
- * quotes the child's last response. agy 1.5.13 sends either. */
-function reportFrom(message: Record<string, unknown>, childId: string): { content: string; notice: boolean } | undefined {
-  if (typeof message.content !== "string") return undefined;
-  if (message.sender === childId) return { content: message.content, notice: false };
-  if (message.sender !== "system") return undefined;
-  const idle = `Subagent ${childId} has gone idle.`;
-  if (!message.content.startsWith(idle)) return undefined;
-  const quoted = message.content.slice(idle.length).replace(/^\s*This was the subagent's most recent response:\s*/, "");
-  return { content: quoted.trim(), notice: true };
+const LAUNCH_TOOL_NAMES = new Set(["invoke_subagent", "start_subagent"]);
+
+interface ChildEvent {
+  kind: "report" | "idle" | "canceled";
+  content: string;
 }
 
-function launchToolCallId(message: Record<string, unknown>): string | undefined {
+/** What `childId` reported in a parent-inbox message, if it is a report, idle
+ * notice, or explicit user-cancel notice. agy 1.5 sends any of the three. */
+function childEventFrom(message: Record<string, unknown>, childId: string): ChildEvent | undefined {
+  if (typeof message.content !== "string") return undefined;
+  if (message.sender === childId) return { kind: "report", content: message.content };
+  if (message.sender !== "system") return undefined;
+  const idle = `Subagent ${childId} has gone idle.`;
+  if (message.content.startsWith(idle)) {
+    const quoted = message.content.slice(idle.length).replace(/^\s*This was the subagent's most recent response:\s*/, "");
+    return { kind: "idle", content: quoted.trim() };
+  }
+  if (
+    message.content.startsWith(`Subagent "${childId}" has been explicitly canceled`)
+    || message.content.startsWith(`Subagent ${childId} has been explicitly canceled`)
+  ) {
+    return { kind: "canceled", content: "" };
+  }
+  return undefined;
+}
+
+function parentToolCall(message: Record<string, unknown>): { id: string; name?: string } | undefined {
   const tool = isRecord(message.sourceMetadata) ? message.sourceMetadata.tool : undefined;
   const toolCall = isRecord(tool) ? tool.toolCall : undefined;
-  return isRecord(toolCall) && typeof toolCall.id === "string" ? toolCall.id : undefined;
+  if (!isRecord(toolCall) || typeof toolCall.id !== "string") return undefined;
+  return typeof toolCall.name === "string" ? { id: toolCall.id, name: toolCall.name } : { id: toolCall.id };
+}
+
+function compareAt(a: { at: number }, b: { at: number }): number {
+  return (Number.isNaN(a.at) ? 0 : a.at) - (Number.isNaN(b.at) ? 0 : b.at);
 }
 
 /** Every conversation `sessionId` launched as a subagent, as agy's own records
@@ -114,43 +135,71 @@ export async function readAgyChildren(
     if (typeof childId !== "string" || !isAgyId(childId)) continue;
     const childInbox = await readJsonFiles(await generatedDir(root, childId, "messages"));
     // One child can be launched again: each launch owns the reports sent
-    // from its own message up to the next launch.
-    const launchesOfChild = childInbox
-      .filter((message) => message.sender === rootSessionId)
-      .flatMap((message) => {
-        const toolCallId = launchToolCallId(message);
-        return toolCallId ? [{ toolCallId, at: timeOf(message) }] : [];
-      })
-      .sort((a, b) => (Number.isNaN(a.at) ? 0 : a.at) - (Number.isNaN(b.at) ? 0 : b.at));
+    // from its own message (or its latest follow-up `send_message`) up to the
+    // next launch.
+    const launchesOfChild: Array<{ toolCallId: string; at: number }> = [];
+    const followUps: number[] = [];
+    for (const message of childInbox) {
+      if (message.sender !== rootSessionId) continue;
+      const toolCall = parentToolCall(message);
+      if (!toolCall) continue;
+      const at = timeOf(message);
+      if (wanted.has(toolCall.id) || toolCall.name === undefined || LAUNCH_TOOL_NAMES.has(toolCall.name)) {
+        launchesOfChild.push({ toolCallId: toolCall.id, at });
+      } else if (toolCall.name === "send_message" && !Number.isNaN(at)) {
+        followUps.push(at);
+      }
+    }
+    launchesOfChild.sort(compareAt);
     if (!launchesOfChild.some((launch) => wanted.has(launch.toolCallId))) continue;
 
     const descriptor = isRecord(record.subagentDescriptor) ? record.subagentDescriptor : {};
-    const reports = parentInbox
+    const events = parentInbox
       .flatMap((message) => {
-        const report = reportFrom(message, childId);
-        return report ? [{ ...report, at: timeOf(message) }] : [];
+        const event = childEventFrom(message, childId);
+        return event ? [{ ...event, at: timeOf(message) }] : [];
       })
-      .sort((a, b) => (Number.isNaN(a.at) ? 0 : a.at) - (Number.isNaN(b.at) ? 0 : b.at));
+      .sort(compareAt);
     const killed = record.state === "SUBAGENT_STATE_KILLED";
     launchesOfChild.forEach((launch, index) => {
       if (!wanted.has(launch.toolCallId)) return;
       const next = launchesOfChild[index + 1]?.at;
-      const own = reports.filter((report) =>
-        (Number.isNaN(launch.at) || Number.isNaN(report.at) || report.at >= launch.at)
-        && (next === undefined || Number.isNaN(next) || Number.isNaN(report.at) || report.at < next));
+      let latestFollowUp: number | undefined;
+      for (const followUpAt of followUps) {
+        if (
+          (Number.isNaN(launch.at) || followUpAt >= launch.at)
+          && (next === undefined || Number.isNaN(next) || followUpAt < next)
+          && (latestFollowUp === undefined || followUpAt > latestFollowUp)
+        ) {
+          latestFollowUp = followUpAt;
+        }
+      }
+      const since = latestFollowUp !== undefined
+        ? (Number.isNaN(launch.at) ? latestFollowUp : Math.max(launch.at, latestFollowUp))
+        : launch.at;
+      const own = events.filter((event) =>
+        (Number.isNaN(since) || Number.isNaN(event.at) || event.at >= since)
+        && (next === undefined || Number.isNaN(next) || Number.isNaN(event.at) || event.at < next));
       // The child's own words win; agy's idle notice stands in without them.
-      const newest = own.filter((report) => !report.notice).at(-1) ?? own.at(-1);
-      // A kill applies to the child's newest launch.
-      const state: AgyChildState["state"] = killed && next === undefined
+      const lastReport = own.filter((event) => event.kind === "report").at(-1);
+      const lastIdle = own.filter((event) => event.kind === "idle").at(-1);
+      const newest = lastReport ?? lastIdle;
+      const tail = own.at(-1);
+      const canceledByNotice = tail?.kind === "canceled";
+      // A kill applies to the child's newest launch; a trailing cancel notice
+      // ends the launch in its current span even while the record stays ALIVE.
+      const state: AgyChildState["state"] = (killed && next === undefined) || canceledByNotice
         ? "killed"
         : newest ? "reported" : "running";
+      const reportedAt = canceledByNotice ? tail.at : newest?.at;
       children.set(launch.toolCallId, {
         childId,
         ...(typeof descriptor.role === "string" ? { role: descriptor.role } : {}),
         ...(typeof descriptor.typeName === "string" ? { typeName: descriptor.typeName } : {}),
         state,
         ...(newest ? { summary: newest.content } : {}),
-        ...(newest && !Number.isNaN(newest.at) ? { reportedAt: newest.at } : {}),
+        ...(reportedAt !== undefined && !Number.isNaN(reportedAt) ? { reportedAt } : {}),
+        ...(latestFollowUp !== undefined ? { latestFollowUpAt: latestFollowUp } : {}),
       });
     });
   }

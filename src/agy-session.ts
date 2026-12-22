@@ -353,6 +353,8 @@ interface AgentEntry {
   seen: boolean;
   /** The end agy's files showed while the prompt still ran, as shown. */
   preview?: BackgroundAgentInfo;
+  /** Latest `send_message` timestamp already accounted for when this entry ended or was previewed. */
+  endedFollowUpAt?: number | undefined;
 }
 
 export async function createAgySession(options: CreateAgySessionOptions): Promise<AgySession> {
@@ -497,6 +499,8 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   /** After our cancel, agy's trailing output up to the next prompt is dropped. */
   let quietUntilPrompt = false;
   let pendingPermissions = 0;
+  let agentReadSeq = 0;
+  let appliedAgentRead = 0;
   let inactivityTimer: ReturnType<typeof setTimeout> | undefined;
   let replyTimer: ReturnType<typeof setTimeout> | undefined;
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
@@ -540,32 +544,84 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   const runningAgents = (owner?: Run): AgentEntry[] => [...agents.values()].filter((entry) =>
     entry.info.status === "running" && (owner ? owner.agents.has(entry.info.id) : true));
 
+  /** Subagents still eligible for state updates (everything except failed launches). */
+  const trackedAgents = (owner?: Run): AgentEntry[] => [...agents.values()].filter((entry) =>
+    entry.info.status !== "failed" && (owner ? owner.agents.has(entry.info.id) : true));
+
   const emitAgent = (entry: AgentEntry): void => {
     const snapshot = { ...entry.info };
     const target = run ?? entry.owner;
     safeCallback(() => target.callbacks.onBackgroundAgentUpdate?.(snapshot));
   };
 
-  const endedInfo = (entry: AgentEntry, child: AgyChildState, now: number): BackgroundAgentInfo => ({
-    ...entry.info,
-    status: child.state === "killed" ? "interrupted" : "completed",
-    ...(child.summary ? { summary: child.summary } : {}),
-    updatedAt: now,
-    endedAt: child.reportedAt ?? now,
-  });
+  /** Whether agy's inbox shows a newer parent `send_message` than the last
+   * completion/preview recorded on `entry`, so a report aging past the inbox
+   * file cap cannot falsely reopen an already finished subagent. */
+  const hasNewerFollowUp = (entry: AgentEntry, child: AgyChildState): boolean =>
+    child.latestFollowUpAt !== undefined
+    && (entry.endedFollowUpAt === undefined || child.latestFollowUpAt > entry.endedFollowUpAt);
+
+  /** Clear any stale completion preview or reopen a completed/interrupted entry
+   * when a follow-up `send_message` puts the subagent back to `running`. */
+  const markRunning = (entry: AgentEntry, child: AgyChildState, now: number): void => {
+    if (entry.info.status === "running" && entry.preview === undefined) return;
+    if (!hasNewerFollowUp(entry, child)) return;
+    const updatedAt = Math.max(now, entry.preview?.updatedAt ?? 0, entry.info.updatedAt);
+    delete entry.preview;
+    delete entry.endedFollowUpAt;
+    const { endedAt: _endedAt, summary: _summary, ...base } = entry.info;
+    entry.info = { ...base, status: "running", updatedAt };
+    emitAgent(entry);
+  };
+
+  const endedInfo = (entry: AgentEntry, child: AgyChildState, now: number): BackgroundAgentInfo => {
+    const { summary: _summary, ...base } = entry.info;
+    const status = child.state === "killed" ? "interrupted" : "completed";
+    const endedAt = child.reportedAt
+      ?? (entry.info.status === status && entry.info.endedAt !== undefined ? entry.info.endedAt : now);
+    return {
+      ...base,
+      status,
+      ...(child.summary ? { summary: child.summary } : {}),
+      updatedAt: Math.max(now, entry.preview?.updatedAt ?? 0, entry.info.updatedAt),
+      endedAt,
+    };
+  };
+
+  const commitEnded = (entry: AgentEntry, child: AgyChildState, now: number): boolean => {
+    const next = endedInfo(entry, child, now);
+    delete entry.preview;
+    entry.endedFollowUpAt = child.latestFollowUpAt;
+    if (
+      entry.info.status === "running"
+      || entry.info.status !== next.status
+      || entry.info.summary !== next.summary
+      || entry.info.endedAt !== next.endedAt
+    ) {
+      entry.info = next;
+      emitAgent(entry);
+      return true;
+    }
+    return false;
+  };
 
   const refreshAgents = async (): Promise<void> => {
-    const ids = runningAgents().map((entry) => entry.info.id);
+    const ids = trackedAgents().map((entry) => entry.info.id);
     if (ids.length === 0 || !sessionId) return;
+    const seq = ++agentReadSeq;
     const children = await readAgyChildren(root, sessionId, ids);
+    if (closed || seq < appliedAgentRead) return;
+    appliedAgentRead = seq;
     const now = Date.now();
     for (const [toolCallId, child] of children) {
       const entry = agents.get(toolCallId);
-      if (!entry || entry.info.status !== "running") continue;
+      if (!entry || entry.info.status === "failed") continue;
       entry.seen = true;
-      if (child.state === "running") continue;
-      entry.info = endedInfo(entry, child, now);
-      emitAgent(entry);
+      if (child.state === "running") {
+        markRunning(entry, child, now);
+        continue;
+      }
+      commitEnded(entry, child, now);
     }
   };
 
@@ -584,8 +640,13 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     const now = Date.now();
     for (const [toolCallId, child] of children) {
       const entry = agents.get(toolCallId);
-      if (!entry || entry.info.status !== "running" || child.state === "running") continue;
+      if (!entry || entry.info.status !== "running") continue;
+      if (child.state === "running") {
+        markRunning(entry, child, now);
+        continue;
+      }
       const shown = endedInfo(entry, child, now);
+      entry.endedFollowUpAt = child.latestFollowUpAt;
       if (entry.preview?.status === shown.status && entry.preview.summary === shown.summary) continue;
       entry.preview = shown;
       safeCallback(() => target.callbacks.onBackgroundAgentUpdate?.({ ...shown }));
@@ -850,9 +911,10 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   const replyEnded = async (target: Run): Promise<void> => {
     flush(target);
     await refreshAgents();
-    if (target.done.settled) return;
+    if (target.done.settled || pendingPermissions > 0) return;
     if (target.kind === "continuation") {
       if (!backgroundOutstanding(target)) finish(target, { result: result(target) });
+      else if (trackedAgents(target).length > 0 && !holdTimer) armHoldCheck(target);
       return;
     }
     if (target.holding && !backgroundOutstanding(target)) await settleSuccess(target);
@@ -869,20 +931,36 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     replyTimer.unref?.();
   };
 
-  /** Give up on subagents agy's files still don't show long after their
-   * launch, then end the hold if nothing else keeps it. */
-  const dropLostAgents = async (target: Run): Promise<void> => {
+  /** Periodically check held subagents: settle killed/canceled subagents that
+   * may not wake the parent, reopen ones woken by `send_message`, and give up
+   * on subagents agy's files still don't show long after their launch. Normal
+   * `reported` children stay for `replyEnded` so agy's own reply is not cut off. */
+  const checkHeldAgents = async (target: Run): Promise<void> => {
+    const ids = trackedAgents(target).map((entry) => entry.info.id);
+    if (ids.length === 0 || !sessionId) return;
+    const seq = ++agentReadSeq;
+    const children = await readAgyChildren(root, sessionId, ids);
+    if (closed || run !== target || target.done.settled || seq < appliedAgentRead) return;
+    appliedAgentRead = seq;
     const now = Date.now();
-    const missing = runningAgents(target).filter((entry) => !entry.seen && now - entry.info.startedAt >= LOST_AGENT_MS);
-    if (missing.length === 0 || !sessionId) return;
-    const children = await readAgyChildren(root, sessionId, missing.map((entry) => entry.info.id));
     let dropped = false;
-    for (const entry of missing) {
-      if (children.has(entry.info.id)) {
+    let killed = false;
+    for (const entry of trackedAgents(target)) {
+      const child = children.get(entry.info.id);
+      if (child) {
         entry.seen = true;
+        if (child.state === "running") {
+          markRunning(entry, child, now);
+        } else if (child.state === "killed") {
+          const wasRunning = entry.info.status === "running";
+          commitEnded(entry, child, now);
+          if (wasRunning) killed = true;
+        }
         continue;
       }
-      if (entry.info.status !== "running") continue;
+      if (entry.info.status !== "running" || entry.seen || now - entry.info.startedAt < LOST_AGENT_MS) continue;
+      delete entry.preview;
+      delete entry.endedFollowUpAt;
       entry.info = {
         ...entry.info,
         status: "failed",
@@ -893,8 +971,14 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       emitAgent(entry);
       dropped = true;
     }
-    // While a reply is coming in, its end decides instead.
-    if (dropped && !replyTimer) await replyEnded(target);
+    // While a reply or permission prompt is active, let that finish first.
+    if (replyTimer || pendingPermissions > 0 || target.done.settled) return;
+    if (dropped) {
+      await replyEnded(target);
+    } else if (killed && !backgroundOutstanding(target)) {
+      if (target.kind === "continuation") finish(target, { result: result(target) });
+      else if (target.holding) await settleSuccess(target);
+    }
   };
 
   const armHoldCheck = (target: Run): void => {
@@ -903,7 +987,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       holdTimer = undefined;
       if (run !== target || target.done.settled) return;
       armHoldCheck(target);
-      void dropLostAgents(target);
+      void checkHeldAgents(target);
     }, HOLD_CHECK_MS);
     holdTimer.unref?.();
   };
@@ -1663,7 +1747,12 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       return await askAcpPermission({ kind, toolCall: agyToolUse(merged), choices, callback, ended: target.ended.signal });
     } finally {
       pendingPermissions -= 1;
-      if (run === target) armInactivity();
+      if (run === target) {
+        armInactivity();
+        if (pendingPermissions === 0 && !replyTimer && !target.done.settled && (target.holding || target.kind === "continuation")) {
+          armReplyEnd(target, (target.kind === "continuation" || target.repliedSinceAnswer) && target.replyOpen);
+        }
+      }
     }
   });
 

@@ -16,7 +16,7 @@ import {
 } from "../src/index.js";
 import type { AgyStepReader } from "../src/agy-outcome.js";
 import { answer, configOptions, fakeAgy, SESSION, tick, type FakeAgy, type FakeAgyOptions } from "./helpers/fake-agy.js";
-import { writeLaunchMessage, writeReport, writeSubagent } from "./helpers/agy-brain.js";
+import { writeCancelNotice, writeFollowUpMessage, writeLaunchMessage, writeReport, writeSubagent } from "./helpers/agy-brain.js";
 import type { RpcMessage } from "./helpers/fake-child.js";
 
 const homes: string[] = [];
@@ -1444,6 +1444,293 @@ describe("background work", () => {
     expect(updates.at(-1)).toMatchObject({ id: "call_1", status: "completed", summary: "waited-done" });
     await session.close();
   });
+
+  it("settles after a subagent reports following a parent send_message", async () => {
+    const dir = home();
+    const root = join(dir, ".gemini", "antigravity-cli");
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "tool_call", ...subagentCall("call_1", "Reviewer"), status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call_update", ...subagentCall("call_1", "Reviewer"), status: "completed" });
+        writeSubagent(root, SESSION, "child-1", { role: "Reviewer" });
+        writeLaunchMessage(root, SESSION, "child-1", "call_1", "2026-12-22T00:00:57.000Z");
+        writeFollowUpMessage(root, SESSION, "child-1", "call_msg", "2026-12-22T00:03:05.000Z");
+        writeReport(root, SESSION, "child-1", "m1", "full review", "2026-12-22T00:08:06.000Z");
+        answer("All reviews in.")(message, fake);
+      },
+    });
+    const session = await open(agy, { env: { HOME: dir } });
+    const updates: BackgroundAgentInfo[] = [];
+    const result = await session.runTurn({ prompt: "go", onBackgroundAgentUpdate: (info) => updates.push(info) });
+    expect(result.text).toBe("All reviews in.");
+    expect(updates.at(-1)).toMatchObject({ id: "call_1", status: "completed", summary: "full review" });
+    await session.close();
+  });
+
+  it("reverts a completed preview back to running on send_message during the prompt", async () => {
+    const dir = home();
+    const root = join(dir, ".gemini", "antigravity-cli");
+    let promptId: RpcMessage["id"] | undefined;
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptId = message.id;
+        fake.update({ sessionUpdate: "tool_call", ...subagentCall("call_1", "Worker"), status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call_update", ...subagentCall("call_1", "Worker"), status: "completed" });
+        writeSubagent(root, SESSION, "child-1");
+        writeLaunchMessage(root, SESSION, "child-1", "call_1", "2026-12-22T00:00:57.000Z");
+      },
+    });
+    const session = await open(agy, { env: { HOME: dir } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const updates: BackgroundAgentInfo[] = [];
+    const turn = session.runTurn({ prompt: "go", onBackgroundAgentUpdate: (info) => updates.push(info) });
+    try {
+      await vi.waitFor(() => expect(updates).toHaveLength(1));
+      writeReport(root, SESSION, "child-1", "m1", "need file list", "2026-12-22T00:01:18.000Z");
+      await advanceUntil(() => updates.some((info) => info.status === "completed"));
+      const previewed = updates.at(-1)!;
+      expect(previewed).toMatchObject({ id: "call_1", status: "completed", summary: "need file list" });
+
+      writeFollowUpMessage(root, SESSION, "child-1", "call_msg", "2026-12-22T00:03:05.000Z");
+      await advanceUntil(() => updates.at(-1)?.status === "running");
+      const reverted = updates.at(-1)!;
+      expect(reverted.status).toBe("running");
+      expect(reverted.updatedAt).toBeGreaterThanOrEqual(previewed.updatedAt);
+      expect(reverted.summary).toBeUndefined();
+      expect(reverted.endedAt).toBeUndefined();
+
+      writeReport(root, SESSION, "child-1", "m2", "final review", "2026-12-22T00:07:23.000Z");
+    } finally {
+      vi.useRealTimers();
+    }
+    agy.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+    agy.respond(promptId!, { stopReason: "end_turn" });
+    expect((await turn).text).toBe("Done.");
+    expect(updates.at(-1)).toMatchObject({ id: "call_1", status: "completed", summary: "final review" });
+    await session.close();
+  }, ADVANCING_TEST_MS);
+
+  it("clears a stale completed preview on immediate end_turn after send_message and interrupts on close", async () => {
+    const dir = home();
+    const root = join(dir, ".gemini", "antigravity-cli");
+    let promptId: RpcMessage["id"] | undefined;
+    const agy = setup({
+      onPrompt(message, fake) {
+        promptId = message.id;
+        fake.update({ sessionUpdate: "tool_call", ...subagentCall("call_1", "Worker"), status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call_update", ...subagentCall("call_1", "Worker"), status: "completed" });
+        writeSubagent(root, SESSION, "child-1");
+        writeLaunchMessage(root, SESSION, "child-1", "call_1", "2026-12-22T00:00:57.000Z");
+      },
+    });
+    const session = await open(agy, { env: { HOME: dir } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const updates: BackgroundAgentInfo[] = [];
+    let settled = false;
+    const turn = session.runTurn({ prompt: "go", onBackgroundAgentUpdate: (info) => updates.push(info) });
+    void turn.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await vi.waitFor(() => expect(updates).toHaveLength(1));
+      writeReport(root, SESSION, "child-1", "m1", "need file list", "2026-12-22T00:01:18.000Z");
+      await advanceUntil(() => updates.some((info) => info.status === "completed"));
+      const previewed = updates.at(-1)!;
+      // send_message followed immediately by end_turn before the next 5s preview check.
+      writeFollowUpMessage(root, SESSION, "child-1", "call_msg", "2026-12-22T00:03:05.000Z");
+      agy.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Sent file list." } });
+      agy.respond(promptId!, { stopReason: "end_turn" });
+      await vi.waitFor(() => expect(updates.at(-1)?.status).toBe("running"));
+      expect(updates.at(-1)!.updatedAt).toBeGreaterThanOrEqual(previewed.updatedAt);
+      expect(settled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+    await session.close();
+    await turn.catch(() => {});
+    expect(updates.at(-1)).toMatchObject({ id: "call_1", status: "interrupted" });
+    expect(updates.at(-1)?.summary).toBeUndefined();
+  }, ADVANCING_TEST_MS);
+
+  it("reopens a committed completed subagent during a hold when send_message wakes it", async () => {
+    const dir = home();
+    const root = join(dir, ".gemini", "antigravity-cli");
+    const agy = setup({
+      onPrompt(message, fake) {
+        for (const [id, role] of [["call_a", "A"], ["call_b", "B"]] as const) {
+          fake.update({ sessionUpdate: "tool_call", ...subagentCall(id, role), status: "in_progress" });
+          fake.update({ sessionUpdate: "tool_call_update", ...subagentCall(id, role), status: "completed" });
+        }
+        writeSubagent(root, SESSION, "a-1", { role: "A" });
+        writeLaunchMessage(root, SESSION, "a-1", "call_a", "2026-12-22T00:00:57.000Z");
+        writeSubagent(root, SESSION, "b-1", { role: "B" });
+        writeLaunchMessage(root, SESSION, "b-1", "call_b", "2026-12-22T00:00:57.000Z");
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy, { env: { HOME: dir }, replyQuietMs: 30 });
+    const updates: BackgroundAgentInfo[] = [];
+    let settled = false;
+    const turn = session.runTurn({ prompt: "go", onBackgroundAgentUpdate: (info) => updates.push(info) });
+    void turn.then(() => { settled = true; }, () => { settled = true; });
+    await vi.waitFor(() => expect(updates.filter((info) => info.status === "running")).toHaveLength(2));
+
+    // A sends an early blocker; agy acknowledges it so A is committed completed while B still runs.
+    writeReport(root, SESSION, "a-1", "m1", "need file list", "2026-12-22T00:01:18.000Z");
+    agy.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Waiting on B." } });
+    agy.update({ sessionUpdate: "usage_update", used: 100, size: 1_048_576 });
+    await vi.waitFor(() => expect(updates.find((info) => info.id === "call_a" && info.status === "completed")).toBeDefined());
+    expect(settled).toBe(false);
+
+    // B finishes, and agy sends A a follow-up instead of ending the turn.
+    writeReport(root, SESSION, "b-1", "m2", "b-done", "2026-12-22T00:02:00.000Z");
+    writeFollowUpMessage(root, SESSION, "a-1", "call_msg", "2026-12-22T00:03:05.000Z");
+    agy.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Sent file list to A." } });
+    agy.update({ sessionUpdate: "usage_update", used: 120, size: 1_048_576 });
+    const latestA = () => updates.filter((info) => info.id === "call_a").at(-1);
+    await vi.waitFor(() => expect(latestA()).toMatchObject({ id: "call_a", status: "running" }));
+    expect(latestA()?.summary).toBeUndefined();
+    expect(latestA()?.endedAt).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(settled).toBe(false);
+
+    // A finishes its follow-up and agy delivers the final answer.
+    writeReport(root, SESSION, "a-1", "m3", "a-final", "2026-12-22T00:04:00.000Z");
+    agy.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Both done." } });
+    agy.update({ sessionUpdate: "usage_update", used: 150, size: 1_048_576 });
+    expect((await turn).text).toBe("Both done.");
+    expect(updates.filter((info) => info.id === "call_a").at(-1)).toMatchObject({
+      status: "completed",
+      summary: "a-final",
+    });
+    await session.close();
+  });
+
+  it("settles a held turn during the hold check when a subagent is canceled without parent output", async () => {
+    const dir = home();
+    const root = join(dir, ".gemini", "antigravity-cli");
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "tool_call", ...subagentCall("call_1", "Worker"), status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call_update", ...subagentCall("call_1", "Worker"), status: "completed" });
+        writeSubagent(root, SESSION, "child-1");
+        writeLaunchMessage(root, SESSION, "child-1", "call_1", "2026-12-22T00:00:57.000Z");
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started worker." } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy, { env: { HOME: dir } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const updates: BackgroundAgentInfo[] = [];
+    const turn = session.runTurn({ prompt: "go", onBackgroundAgentUpdate: (info) => updates.push(info) });
+    try {
+      await vi.waitFor(() => expect(updates.some((info) => info.status === "running")).toBe(true));
+      // Let promptsAnswered finish reading agy's files and enter the hold.
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+      writeCancelNotice(root, SESSION, "child-1", "cancel-1", "2026-12-22T00:01:10.000Z");
+      await advanceUntil(() => updates.some((info) => info.status === "interrupted"));
+      expect((await turn).text).toBe("Started worker.");
+      expect(updates.at(-1)).toMatchObject({ id: "call_1", status: "interrupted" });
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  }, ADVANCING_TEST_MS);
+
+  it("does not re-emit an unchanged killed subagent or reopen a completed one without a newer send_message", async () => {
+    const dir = home();
+    const root = join(dir, ".gemini", "antigravity-cli");
+    const agy = setup({
+      onPrompt(message, fake) {
+        for (const [id, role] of [["call_a", "A"], ["call_b", "B"], ["call_k", "K"]] as const) {
+          fake.update({ sessionUpdate: "tool_call", ...subagentCall(id, role), status: "in_progress" });
+          fake.update({ sessionUpdate: "tool_call_update", ...subagentCall(id, role), status: "completed" });
+        }
+        writeSubagent(root, SESSION, "a-1", { role: "A" });
+        writeLaunchMessage(root, SESSION, "a-1", "call_a", "2026-12-22T00:00:57.000Z");
+        writeSubagent(root, SESSION, "b-1", { role: "B" });
+        writeLaunchMessage(root, SESSION, "b-1", "call_b", "2026-12-22T00:00:57.000Z");
+        writeSubagent(root, SESSION, "k-1", { role: "K", state: "SUBAGENT_STATE_KILLED" });
+        writeLaunchMessage(root, SESSION, "k-1", "call_k", "2026-12-22T00:00:57.000Z");
+        writeReport(root, SESSION, "a-1", "m1", "a-done", "2026-12-22T00:01:00.000Z");
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy, { env: { HOME: dir }, replyQuietMs: 30 });
+    const updates: BackgroundAgentInfo[] = [];
+    const turn = session.runTurn({ prompt: "go", onBackgroundAgentUpdate: (info) => updates.push(info) });
+    await vi.waitFor(() => expect(updates.some((info) => info.id === "call_k" && info.status === "interrupted")).toBe(true));
+    await vi.waitFor(() => expect(updates.some((info) => info.id === "call_a" && info.status === "completed")).toBe(true));
+    const killedUpdatesBefore = updates.filter((info) => info.id === "call_k" && info.status === "interrupted");
+
+    // Simulate A's report being evicted from the parent inbox cap without any send_message.
+    rmSync(join(root, "brain", SESSION, ".system_generated", "messages", "m1.json"));
+    // Trigger another refresh while B is still running.
+    agy.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Still waiting on B." } });
+    agy.update({ sessionUpdate: "usage_update", used: 100, size: 1_048_576 });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(updates.filter((info) => info.id === "call_k" && info.status === "interrupted")).toHaveLength(killedUpdatesBefore.length);
+    expect(updates.filter((info) => info.id === "call_a").at(-1)?.status).toBe("completed");
+
+    // Now B reports and the turn settles.
+    writeReport(root, SESSION, "b-1", "m2", "b-done", "2026-12-22T00:02:00.000Z");
+    agy.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+    agy.update({ sessionUpdate: "usage_update", used: 120, size: 1_048_576 });
+    expect((await turn).text).toBe("Done.");
+    await session.close();
+  });
+
+  it("defers settling a held turn after a subagent is canceled until a pending question permission is answered", async () => {
+    const dir = home();
+    const root = join(dir, ".gemini", "antigravity-cli");
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "tool_call", ...subagentCall("call_1", "Worker"), status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call_update", ...subagentCall("call_1", "Worker"), status: "completed" });
+        writeSubagent(root, SESSION, "child-1");
+        writeLaunchMessage(root, SESSION, "child-1", "call_1", "2026-12-22T00:00:57.000Z");
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started worker." } });
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy, { env: { HOME: dir }, replyQuietMs: 30 });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const updates: BackgroundAgentInfo[] = [];
+    let answerQuestion!: (choice: string) => void;
+    let questionAsked = false;
+    let settled = false;
+    const turn = session.runTurn({
+      prompt: "go",
+      onBackgroundAgentUpdate: (info) => updates.push(info),
+      onPermissionRequest: () => {
+        questionAsked = true;
+        return new Promise<string>((resolve) => { answerQuestion = resolve; });
+      },
+    });
+    void turn.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await vi.waitFor(() => expect(updates.some((info) => info.status === "running")).toBe(true));
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+
+      // Ask a question during the hold, then cancel the subagent before it is answered.
+      agy.ask("q1", "session/request_permission", {
+        sessionId: SESSION,
+        toolCall: { toolCallId: "interaction_1", name: "ask_user", kind: "other", title: "Proceed?" },
+        options: [{ optionId: "yes", kind: "allow_once" }],
+      });
+      await vi.waitFor(() => expect(questionAsked).toBe(true));
+      writeCancelNotice(root, SESSION, "child-1", "cancel-1", "2026-12-22T00:01:10.000Z");
+      await advanceUntil(() => updates.some((info) => info.status === "interrupted"));
+      expect(settled).toBe(false);
+
+      // Answering the question allows the turn to settle after the quiet window.
+      answerQuestion("yes");
+      await advanceUntil(() => settled);
+      expect((await turn).text).toBe("Started worker.");
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  }, ADVANCING_TEST_MS);
 
   it("waits for a command that outlives the prompt, but not for a daemon", async () => {
     const command = { toolCallId: "call_c", name: "run_command", kind: "execute", title: "sleep 8", rawInput: { CommandLine: "sleep 8" } };

@@ -2900,19 +2900,29 @@ function generatedDir(root, conversationId, leaf) {
 function timeOf(message) {
   return typeof message.timestamp === "string" ? Date.parse(message.timestamp) : Number.NaN;
 }
-function reportFrom(message, childId) {
+var LAUNCH_TOOL_NAMES = /* @__PURE__ */ new Set(["invoke_subagent", "start_subagent"]);
+function childEventFrom(message, childId) {
   if (typeof message.content !== "string") return void 0;
-  if (message.sender === childId) return { content: message.content, notice: false };
+  if (message.sender === childId) return { kind: "report", content: message.content };
   if (message.sender !== "system") return void 0;
   const idle = `Subagent ${childId} has gone idle.`;
-  if (!message.content.startsWith(idle)) return void 0;
-  const quoted = message.content.slice(idle.length).replace(/^\s*This was the subagent's most recent response:\s*/, "");
-  return { content: quoted.trim(), notice: true };
+  if (message.content.startsWith(idle)) {
+    const quoted = message.content.slice(idle.length).replace(/^\s*This was the subagent's most recent response:\s*/, "");
+    return { kind: "idle", content: quoted.trim() };
+  }
+  if (message.content.startsWith(`Subagent "${childId}" has been explicitly canceled`) || message.content.startsWith(`Subagent ${childId} has been explicitly canceled`)) {
+    return { kind: "canceled", content: "" };
+  }
+  return void 0;
 }
-function launchToolCallId(message) {
+function parentToolCall(message) {
   const tool = isRecord(message.sourceMetadata) ? message.sourceMetadata.tool : void 0;
   const toolCall = isRecord(tool) ? tool.toolCall : void 0;
-  return isRecord(toolCall) && typeof toolCall.id === "string" ? toolCall.id : void 0;
+  if (!isRecord(toolCall) || typeof toolCall.id !== "string") return void 0;
+  return typeof toolCall.name === "string" ? { id: toolCall.id, name: toolCall.name } : { id: toolCall.id };
+}
+function compareAt(a, b) {
+  return (Number.isNaN(a.at) ? 0 : a.at) - (Number.isNaN(b.at) ? 0 : b.at);
 }
 async function listAgyChildIds(root, sessionId) {
   if (!isAgyId(sessionId)) return [];
@@ -2930,30 +2940,53 @@ async function readAgyChildren(root, rootSessionId, launches) {
     const childId = record2.conversationId;
     if (typeof childId !== "string" || !isAgyId(childId)) continue;
     const childInbox = await readJsonFiles(await generatedDir(root, childId, "messages"));
-    const launchesOfChild = childInbox.filter((message) => message.sender === rootSessionId).flatMap((message) => {
-      const toolCallId = launchToolCallId(message);
-      return toolCallId ? [{ toolCallId, at: timeOf(message) }] : [];
-    }).sort((a, b) => (Number.isNaN(a.at) ? 0 : a.at) - (Number.isNaN(b.at) ? 0 : b.at));
+    const launchesOfChild = [];
+    const followUps = [];
+    for (const message of childInbox) {
+      if (message.sender !== rootSessionId) continue;
+      const toolCall = parentToolCall(message);
+      if (!toolCall) continue;
+      const at = timeOf(message);
+      if (wanted.has(toolCall.id) || toolCall.name === void 0 || LAUNCH_TOOL_NAMES.has(toolCall.name)) {
+        launchesOfChild.push({ toolCallId: toolCall.id, at });
+      } else if (toolCall.name === "send_message" && !Number.isNaN(at)) {
+        followUps.push(at);
+      }
+    }
+    launchesOfChild.sort(compareAt);
     if (!launchesOfChild.some((launch) => wanted.has(launch.toolCallId))) continue;
     const descriptor = isRecord(record2.subagentDescriptor) ? record2.subagentDescriptor : {};
-    const reports = parentInbox.flatMap((message) => {
-      const report = reportFrom(message, childId);
-      return report ? [{ ...report, at: timeOf(message) }] : [];
-    }).sort((a, b) => (Number.isNaN(a.at) ? 0 : a.at) - (Number.isNaN(b.at) ? 0 : b.at));
+    const events = parentInbox.flatMap((message) => {
+      const event = childEventFrom(message, childId);
+      return event ? [{ ...event, at: timeOf(message) }] : [];
+    }).sort(compareAt);
     const killed = record2.state === "SUBAGENT_STATE_KILLED";
     launchesOfChild.forEach((launch, index) => {
       if (!wanted.has(launch.toolCallId)) return;
       const next = launchesOfChild[index + 1]?.at;
-      const own = reports.filter((report) => (Number.isNaN(launch.at) || Number.isNaN(report.at) || report.at >= launch.at) && (next === void 0 || Number.isNaN(next) || Number.isNaN(report.at) || report.at < next));
-      const newest = own.filter((report) => !report.notice).at(-1) ?? own.at(-1);
-      const state = killed && next === void 0 ? "killed" : newest ? "reported" : "running";
+      let latestFollowUp;
+      for (const followUpAt of followUps) {
+        if ((Number.isNaN(launch.at) || followUpAt >= launch.at) && (next === void 0 || Number.isNaN(next) || followUpAt < next) && (latestFollowUp === void 0 || followUpAt > latestFollowUp)) {
+          latestFollowUp = followUpAt;
+        }
+      }
+      const since = latestFollowUp !== void 0 ? Number.isNaN(launch.at) ? latestFollowUp : Math.max(launch.at, latestFollowUp) : launch.at;
+      const own = events.filter((event) => (Number.isNaN(since) || Number.isNaN(event.at) || event.at >= since) && (next === void 0 || Number.isNaN(next) || Number.isNaN(event.at) || event.at < next));
+      const lastReport = own.filter((event) => event.kind === "report").at(-1);
+      const lastIdle = own.filter((event) => event.kind === "idle").at(-1);
+      const newest = lastReport ?? lastIdle;
+      const tail = own.at(-1);
+      const canceledByNotice = tail?.kind === "canceled";
+      const state = killed && next === void 0 || canceledByNotice ? "killed" : newest ? "reported" : "running";
+      const reportedAt = canceledByNotice ? tail.at : newest?.at;
       children.set(launch.toolCallId, {
         childId,
         ...typeof descriptor.role === "string" ? { role: descriptor.role } : {},
         ...typeof descriptor.typeName === "string" ? { typeName: descriptor.typeName } : {},
         state,
         ...newest ? { summary: newest.content } : {},
-        ...newest && !Number.isNaN(newest.at) ? { reportedAt: newest.at } : {}
+        ...reportedAt !== void 0 && !Number.isNaN(reportedAt) ? { reportedAt } : {},
+        ...latestFollowUp !== void 0 ? { latestFollowUpAt: latestFollowUp } : {}
       });
     });
   }
@@ -3469,6 +3502,8 @@ async function openSession(context) {
   let run;
   let quietUntilPrompt = false;
   let pendingPermissions = 0;
+  let agentReadSeq = 0;
+  let appliedAgentRead = 0;
   let inactivityTimer;
   let replyTimer;
   let holdTimer;
@@ -3501,30 +3536,63 @@ async function openSession(context) {
     }
   };
   const runningAgents = (owner) => [...agents.values()].filter((entry) => entry.info.status === "running" && (owner ? owner.agents.has(entry.info.id) : true));
+  const trackedAgents = (owner) => [...agents.values()].filter((entry) => entry.info.status !== "failed" && (owner ? owner.agents.has(entry.info.id) : true));
   const emitAgent = (entry) => {
     const snapshot = { ...entry.info };
     const target = run ?? entry.owner;
     safeCallback(() => target.callbacks.onBackgroundAgentUpdate?.(snapshot));
   };
-  const endedInfo = (entry, child, now) => ({
-    ...entry.info,
-    status: child.state === "killed" ? "interrupted" : "completed",
-    ...child.summary ? { summary: child.summary } : {},
-    updatedAt: now,
-    endedAt: child.reportedAt ?? now
-  });
+  const hasNewerFollowUp = (entry, child) => child.latestFollowUpAt !== void 0 && (entry.endedFollowUpAt === void 0 || child.latestFollowUpAt > entry.endedFollowUpAt);
+  const markRunning = (entry, child, now) => {
+    if (entry.info.status === "running" && entry.preview === void 0) return;
+    if (!hasNewerFollowUp(entry, child)) return;
+    const updatedAt = Math.max(now, entry.preview?.updatedAt ?? 0, entry.info.updatedAt);
+    delete entry.preview;
+    delete entry.endedFollowUpAt;
+    const { endedAt: _endedAt, summary: _summary, ...base } = entry.info;
+    entry.info = { ...base, status: "running", updatedAt };
+    emitAgent(entry);
+  };
+  const endedInfo = (entry, child, now) => {
+    const { summary: _summary, ...base } = entry.info;
+    const status2 = child.state === "killed" ? "interrupted" : "completed";
+    const endedAt = child.reportedAt ?? (entry.info.status === status2 && entry.info.endedAt !== void 0 ? entry.info.endedAt : now);
+    return {
+      ...base,
+      status: status2,
+      ...child.summary ? { summary: child.summary } : {},
+      updatedAt: Math.max(now, entry.preview?.updatedAt ?? 0, entry.info.updatedAt),
+      endedAt
+    };
+  };
+  const commitEnded = (entry, child, now) => {
+    const next = endedInfo(entry, child, now);
+    delete entry.preview;
+    entry.endedFollowUpAt = child.latestFollowUpAt;
+    if (entry.info.status === "running" || entry.info.status !== next.status || entry.info.summary !== next.summary || entry.info.endedAt !== next.endedAt) {
+      entry.info = next;
+      emitAgent(entry);
+      return true;
+    }
+    return false;
+  };
   const refreshAgents = async () => {
-    const ids = runningAgents().map((entry) => entry.info.id);
+    const ids = trackedAgents().map((entry) => entry.info.id);
     if (ids.length === 0 || !sessionId) return;
+    const seq = ++agentReadSeq;
     const children = await readAgyChildren(root, sessionId, ids);
+    if (closed || seq < appliedAgentRead) return;
+    appliedAgentRead = seq;
     const now = Date.now();
     for (const [toolCallId, child] of children) {
       const entry = agents.get(toolCallId);
-      if (!entry || entry.info.status !== "running") continue;
+      if (!entry || entry.info.status === "failed") continue;
       entry.seen = true;
-      if (child.state === "running") continue;
-      entry.info = endedInfo(entry, child, now);
-      emitAgent(entry);
+      if (child.state === "running") {
+        markRunning(entry, child, now);
+        continue;
+      }
+      commitEnded(entry, child, now);
     }
   };
   const prompting = (target) => run === target && !target.done.settled && target.outstanding > 0;
@@ -3536,8 +3604,13 @@ async function openSession(context) {
     const now = Date.now();
     for (const [toolCallId, child] of children) {
       const entry = agents.get(toolCallId);
-      if (!entry || entry.info.status !== "running" || child.state === "running") continue;
+      if (!entry || entry.info.status !== "running") continue;
+      if (child.state === "running") {
+        markRunning(entry, child, now);
+        continue;
+      }
       const shown = endedInfo(entry, child, now);
+      entry.endedFollowUpAt = child.latestFollowUpAt;
       if (entry.preview?.status === shown.status && entry.preview.summary === shown.summary) continue;
       entry.preview = shown;
       safeCallback(() => target.callbacks.onBackgroundAgentUpdate?.({ ...shown }));
@@ -3747,9 +3820,10 @@ async function openSession(context) {
   const replyEnded = async (target) => {
     flush(target);
     await refreshAgents();
-    if (target.done.settled) return;
+    if (target.done.settled || pendingPermissions > 0) return;
     if (target.kind === "continuation") {
       if (!backgroundOutstanding(target)) finish(target, { result: result(target) });
+      else if (trackedAgents(target).length > 0 && !holdTimer) armHoldCheck(target);
       return;
     }
     if (target.holding && !backgroundOutstanding(target)) await settleSuccess(target);
@@ -3762,18 +3836,32 @@ async function openSession(context) {
     }, replyOpen ? OPEN_REPLY_QUIET_MS : replyQuietMs);
     replyTimer.unref?.();
   };
-  const dropLostAgents = async (target) => {
+  const checkHeldAgents = async (target) => {
+    const ids = trackedAgents(target).map((entry) => entry.info.id);
+    if (ids.length === 0 || !sessionId) return;
+    const seq = ++agentReadSeq;
+    const children = await readAgyChildren(root, sessionId, ids);
+    if (closed || run !== target || target.done.settled || seq < appliedAgentRead) return;
+    appliedAgentRead = seq;
     const now = Date.now();
-    const missing = runningAgents(target).filter((entry) => !entry.seen && now - entry.info.startedAt >= LOST_AGENT_MS);
-    if (missing.length === 0 || !sessionId) return;
-    const children = await readAgyChildren(root, sessionId, missing.map((entry) => entry.info.id));
     let dropped = false;
-    for (const entry of missing) {
-      if (children.has(entry.info.id)) {
+    let killed = false;
+    for (const entry of trackedAgents(target)) {
+      const child = children.get(entry.info.id);
+      if (child) {
         entry.seen = true;
+        if (child.state === "running") {
+          markRunning(entry, child, now);
+        } else if (child.state === "killed") {
+          const wasRunning = entry.info.status === "running";
+          commitEnded(entry, child, now);
+          if (wasRunning) killed = true;
+        }
         continue;
       }
-      if (entry.info.status !== "running") continue;
+      if (entry.info.status !== "running" || entry.seen || now - entry.info.startedAt < LOST_AGENT_MS) continue;
+      delete entry.preview;
+      delete entry.endedFollowUpAt;
       entry.info = {
         ...entry.info,
         status: "failed",
@@ -3784,7 +3872,13 @@ async function openSession(context) {
       emitAgent(entry);
       dropped = true;
     }
-    if (dropped && !replyTimer) await replyEnded(target);
+    if (replyTimer || pendingPermissions > 0 || target.done.settled) return;
+    if (dropped) {
+      await replyEnded(target);
+    } else if (killed && !backgroundOutstanding(target)) {
+      if (target.kind === "continuation") finish(target, { result: result(target) });
+      else if (target.holding) await settleSuccess(target);
+    }
   };
   const armHoldCheck = (target) => {
     if (holdTimer) clearTimeout(holdTimer);
@@ -3792,7 +3886,7 @@ async function openSession(context) {
       holdTimer = void 0;
       if (run !== target || target.done.settled) return;
       armHoldCheck(target);
-      void dropLostAgents(target);
+      void checkHeldAgents(target);
     }, HOLD_CHECK_MS);
     holdTimer.unref?.();
   };
@@ -4460,7 +4554,12 @@ ${prompt}` : prompt
       return await askAcpPermission({ kind, toolCall: agyToolUse(merged), choices, callback, ended: target.ended.signal });
     } finally {
       pendingPermissions -= 1;
-      if (run === target) armInactivity();
+      if (run === target) {
+        armInactivity();
+        if (pendingPermissions === 0 && !replyTimer && !target.done.settled && (target.holding || target.kind === "continuation")) {
+          armReplyEnd(target, (target.kind === "continuation" || target.repliedSinceAnswer) && target.replyOpen);
+        }
+      }
     }
   });
   client.onStderr((chunk) => {
