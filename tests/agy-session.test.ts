@@ -42,9 +42,9 @@ function open(agy: FakeAgy, options: Partial<CreateAgySessionOptions> = {}) {
 }
 
 /** Moves the faked clock on a step at a time until `done`, giving the session real time between steps for the file reads it makes to see where its subagents stand. A fixed number of steps would run out on a slow disk before the reads finish; this waits for the outcome, up to 10 s of real time. */
-async function advanceUntil(done: () => boolean): Promise<void> {
+async function advanceUntil(done: () => boolean, stepMs = 50): Promise<void> {
   await vi.waitFor(async () => {
-    if (!done()) await vi.advanceTimersByTimeAsync(50);
+    if (!done()) await vi.advanceTimersByTimeAsync(stepMs);
     expect(done()).toBe(true);
   }, { timeout: ADVANCE_UNTIL_MS, interval: 20 });
 }
@@ -1626,12 +1626,13 @@ describe("background work", () => {
       // Let promptsAnswered finish reading agy's files and enter the hold.
       for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
       writeCancelNotice(root, SESSION, "child-1", "cancel-1", "2026-12-22T00:01:10.000Z");
-      await advanceUntil(() => updates.some((info) => info.status === "interrupted"));
+      await advanceUntil(() => updates.some((info) => info.status === "interrupted"), 5_000);
       expect((await turn).text).toBe("Started worker.");
       expect(updates.at(-1)).toMatchObject({ id: "call_1", status: "interrupted" });
     } finally {
       vi.useRealTimers();
       await session.close();
+      await turn.catch(() => {});
     }
   }, ADVANCING_TEST_MS);
 
@@ -1719,7 +1720,7 @@ describe("background work", () => {
       });
       await vi.waitFor(() => expect(questionAsked).toBe(true));
       writeCancelNotice(root, SESSION, "child-1", "cancel-1", "2026-12-22T00:01:10.000Z");
-      await advanceUntil(() => updates.some((info) => info.status === "interrupted"));
+      await advanceUntil(() => updates.some((info) => info.status === "interrupted"), 5_000);
       expect(settled).toBe(false);
 
       // Answering the question allows the turn to settle after the quiet window.
@@ -1729,6 +1730,7 @@ describe("background work", () => {
     } finally {
       vi.useRealTimers();
       await session.close();
+      await turn.catch(() => {});
     }
   }, ADVANCING_TEST_MS);
 
