@@ -122,6 +122,8 @@ export interface ModelCatalogConfig {
   grokEnv?: NodeJS.ProcessEnv;
   /** Codex binary for `model/list` discovery. Defaults to "codex" on PATH. */
   codexPath?: string;
+  /** The environment Codex discovery runs in, such as another account's `CODEX_HOME`. Defaults to this process's. */
+  codexEnv?: NodeJS.ProcessEnv;
   /** Claude binary for `--help` discovery. Defaults to "claude" on PATH. */
   claudePath?: string;
   /** A host-configured Codex model: always present in the catalog (marked
@@ -139,6 +141,8 @@ export interface ModelCatalogConfig {
    * reads the same profile the host's sessions use. */
   agyAppDataDir?: string;
   agyGeminiDir?: string;
+  /** The environment agy discovery runs in. Defaults to this process's. */
+  agyEnv?: NodeJS.ProcessEnv;
   /** The catalog's only entry when agy discovery fails. Without it the
    * discovery error is thrown. */
   agyModel?: string;
@@ -157,7 +161,7 @@ export interface ModelCatalogConfig {
 }
 
 export interface ModelCatalogDeps {
-  listCodexModels?: (executablePath: string, cwd: string) => Promise<CodexModelDescriptor[]>;
+  listCodexModels?: (executablePath: string, cwd: string, env?: NodeJS.ProcessEnv) => Promise<CodexModelDescriptor[]>;
   getClaudeCapabilities?: (executablePath: string, cwd: string) => Promise<ClaudeCliCapabilities>;
   listAgyModels?: (executablePath: string, cwd: string, folders?: AgyDiscoveryFolders) => Promise<AgyModelDescriptor[]>;
   listGrokModels?: typeof listGrokModels;
@@ -261,8 +265,9 @@ function claudeModels(
 async function listCodexModels(
   executablePath: string,
   cwd: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<CodexModelDescriptor[]> {
-  const client = await createCodexAppServerClient({ executablePath, cwd });
+  const client = await createCodexAppServerClient({ executablePath, cwd, ...(env ? { env } : {}) });
   try {
     return await collectCodexModels(
       async (cursor) =>
@@ -319,7 +324,9 @@ export function createModelCatalogService(
     let source: "codex-app-server" | "codex-config" = "codex-app-server";
     let discovered: CodexModelDescriptor[];
     try {
-      discovered = await discoverCodex(config.codexPath ?? "codex", cwd);
+      discovered = await (config.codexEnv
+        ? discoverCodex(config.codexPath ?? "codex", cwd, config.codexEnv)
+        : discoverCodex(config.codexPath ?? "codex", cwd));
     } catch (error) {
       if (!configuredModel) throw error;
       source = "codex-config";
@@ -464,6 +471,7 @@ export function createModelCatalogService(
     const folders: AgyDiscoveryFolders = {
       ...(config.agyAppDataDir ? { appDataDir: config.agyAppDataDir } : {}),
       ...(config.agyGeminiDir ? { geminiDir: config.agyGeminiDir } : {}),
+      ...(config.agyEnv ? { env: config.agyEnv } : {}),
     };
     return acpCatalog({
       provider: "agy",

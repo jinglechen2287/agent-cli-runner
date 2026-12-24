@@ -19,21 +19,21 @@ export type AgyModelDescriptor = AcpModelDescriptor;
 
 const DISCOVERY_TIMEOUT_MS = 30_000;
 
-/** Every model agy offers this account, with its thinking levels. */
 /** agy's `--app-data-dir` and `--gemini-dir`, for a host whose sessions use
- * their own profile. */
+ * their own profile, and the environment to run it in (this process's by default). */
 export interface AgyDiscoveryFolders {
   appDataDir?: string;
   geminiDir?: string;
+  env?: NodeJS.ProcessEnv;
 }
 
+/** Every model agy offers this account, with its thinking levels. */
 export async function listAgyModels(
   executablePath: string,
   _cwd: string,
-  folders: AgyDiscoveryFolders = {},
+  { env = process.env, ...folders }: AgyDiscoveryFolders = {},
 ): Promise<AgyModelDescriptor[]> {
   const cwd = await mkdtemp(join(tmpdir(), "agent-cli-runner-agy-"));
-  const env = process.env;
   try {
     const { client, whenExited } = await startAgyAcp({ executablePath, cwd, env, ...folders });
     let sessionId: string | undefined;

@@ -1453,12 +1453,12 @@ declare const CODEX_FORK_CONFIG: {
 };
 
 type AgyModelDescriptor = AcpModelDescriptor;
-/** Every model agy offers this account, with its thinking levels. */
 /** agy's `--app-data-dir` and `--gemini-dir`, for a host whose sessions use
- * their own profile. */
+ * their own profile, and the environment to run it in (this process's by default). */
 interface AgyDiscoveryFolders {
     appDataDir?: string;
     geminiDir?: string;
+    env?: NodeJS.ProcessEnv;
 }
 
 interface GrokOptions extends Pick<CommonRunOptions, "cwd" | "executablePath" | "spawnFn" | "env" | "signal"> {
@@ -1566,6 +1566,8 @@ interface ModelCatalogConfig {
     grokEnv?: NodeJS.ProcessEnv;
     /** Codex binary for `model/list` discovery. Defaults to "codex" on PATH. */
     codexPath?: string;
+    /** The environment Codex discovery runs in, such as another account's `CODEX_HOME`. Defaults to this process's. */
+    codexEnv?: NodeJS.ProcessEnv;
     /** Claude binary for `--help` discovery. Defaults to "claude" on PATH. */
     claudePath?: string;
     /** A host-configured Codex model: always present in the catalog (marked
@@ -1583,6 +1585,8 @@ interface ModelCatalogConfig {
      * reads the same profile the host's sessions use. */
     agyAppDataDir?: string;
     agyGeminiDir?: string;
+    /** The environment agy discovery runs in. Defaults to this process's. */
+    agyEnv?: NodeJS.ProcessEnv;
     /** The catalog's only entry when agy discovery fails. Without it the
      * discovery error is thrown. */
     agyModel?: string;
@@ -1600,7 +1604,7 @@ interface ModelCatalogConfig {
     hermesModel?: string;
 }
 interface ModelCatalogDeps {
-    listCodexModels?: (executablePath: string, cwd: string) => Promise<CodexModelDescriptor[]>;
+    listCodexModels?: (executablePath: string, cwd: string, env?: NodeJS.ProcessEnv) => Promise<CodexModelDescriptor[]>;
     getClaudeCapabilities?: (executablePath: string, cwd: string) => Promise<ClaudeCliCapabilities>;
     listAgyModels?: (executablePath: string, cwd: string, folders?: AgyDiscoveryFolders) => Promise<AgyModelDescriptor[]>;
     listGrokModels?: typeof listGrokModels;

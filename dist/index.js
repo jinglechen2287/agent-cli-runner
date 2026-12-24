@@ -8986,9 +8986,8 @@ import { mkdtemp as mkdtemp5, rm as rm5 } from "node:fs/promises";
 import { tmpdir as tmpdir5 } from "node:os";
 import { join as join6 } from "node:path";
 var DISCOVERY_TIMEOUT_MS2 = 3e4;
-async function listAgyModels(executablePath, _cwd, folders = {}) {
+async function listAgyModels(executablePath, _cwd, { env = process.env, ...folders } = {}) {
   const cwd = await mkdtemp5(join6(tmpdir5(), "agent-cli-runner-agy-"));
-  const env = process.env;
   try {
     const { client, whenExited } = await startAgyAcp({ executablePath, cwd, env, ...folders });
     let sessionId;
@@ -9523,8 +9522,8 @@ function claudeModels(capabilities, defaultEffort) {
     }))
   ];
 }
-async function listCodexModels(executablePath, cwd) {
-  const client = await createCodexAppServerClient({ executablePath, cwd });
+async function listCodexModels(executablePath, cwd, env) {
+  const client = await createCodexAppServerClient({ executablePath, cwd, ...env ? { env } : {} });
   try {
     return await collectCodexModels(
       async (cursor) => client.request("model/list", cursor ? { cursor } : {})
@@ -9571,7 +9570,7 @@ function createModelCatalogService(config = {}, deps = {}) {
     let source = "codex-app-server";
     let discovered;
     try {
-      discovered = await discoverCodex(config.codexPath ?? "codex", cwd);
+      discovered = await (config.codexEnv ? discoverCodex(config.codexPath ?? "codex", cwd, config.codexEnv) : discoverCodex(config.codexPath ?? "codex", cwd));
     } catch (error) {
       if (!configuredModel) throw error;
       source = "codex-config";
@@ -9680,7 +9679,8 @@ function createModelCatalogService(config = {}, deps = {}) {
   const agyCatalog = (cwd) => {
     const folders = {
       ...config.agyAppDataDir ? { appDataDir: config.agyAppDataDir } : {},
-      ...config.agyGeminiDir ? { geminiDir: config.agyGeminiDir } : {}
+      ...config.agyGeminiDir ? { geminiDir: config.agyGeminiDir } : {},
+      ...config.agyEnv ? { env: config.agyEnv } : {}
     };
     return acpCatalog({
       provider: "agy",
