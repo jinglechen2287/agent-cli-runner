@@ -756,6 +756,8 @@ describe("createClaudeSession options", () => {
       disallowedTools: ["ExitPlanMode"],
       settingSources: ["user", "project", "local"],
       settings: { disableAllHooks: false },
+      // Off the command line, where other processes could read them.
+      settingsDelivery: "initialize",
       hooks,
       strictMcpConfig: true,
     });

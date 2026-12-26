@@ -9,6 +9,7 @@ import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  hasCapability,
   acpMcpServers,
   findOption,
   imageBlock,
@@ -26,7 +27,7 @@ import {
   type AcpPermissionCallback,
   type AcpPermissionRequest,
 } from "./acp-permission.js";
-import { agyRequestError, startAgyAcp, type AgyAgentInfo } from "./agy-client.js";
+import { agyRequestError, closeOnAbort, requestAgyFork, startAgyAcp, type AgyAgentInfo } from "./agy-client.js";
 import { listAgyChildIds, readAgyChildren, type AgyChildState } from "./agy-children.js";
 import {
   agyFinalUsage,
@@ -140,6 +141,8 @@ export interface CreateAgySessionOptions {
   appDataDir?: string;
   authMethod?: string;
   resumeSessionId?: string;
+  /** Open a throwaway copy of this saved session, which sees its history and writes nothing back; the copy's own files are deleted when it closes. The source may have a turn running, in this process or another. Not read-only: the copy has the tools and permissions given here. Needs agy 1.5.23. A subagent the copy launches leaves its files behind, since the copy's records may name the source's subagents too. */
+  forkSessionId?: string;
   /** The model for every turn that doesn't name its own; "default" keeps
    * agy's current one. */
   model?: string;
@@ -224,22 +227,18 @@ export interface AgySession {
   close(): Promise<void>;
 }
 
-/** Delete one agy session's own files under its data root. Only for a
- * session id this process created. */
-export async function removeAgySessionFiles(root: string, sessionId: string, removed = new Set<string>()): Promise<void> {
-  if (!isAgyId(sessionId) || removed.has(sessionId)) return;
-  removed.add(sessionId);
-  // A subagent is a conversation of its own: its files go too, read from the
-  // parent's records before those go with the parent's brain.
-  for (const child of await listAgyChildIds(root, sessionId)) await removeAgySessionFiles(root, child, removed);
+/** Delete one agy conversation's own files under its data root, and none of its subagents'. Tries every file, then rejects with the first that couldn't be removed; one already gone is no failure. */
+export async function removeAgyConversationFiles(root: string, sessionId: string): Promise<void> {
+  if (!isAgyId(sessionId)) return;
+  let failure: { error: unknown } | undefined;
   const remove = async (segments: string[], recursive = false) => {
     const path = join(root, ...segments);
     try {
       const info = await lstat(path);
       if (info.isSymbolicLink()) return;
       await rm(path, { recursive, force: true });
-    } catch {
-      // Already gone, or never written.
+    } catch (error) {
+      if (!isRecord(error) || error.code !== "ENOENT") failure ??= { error };
     }
   };
   for (const suffix of [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"]) {
@@ -247,6 +246,23 @@ export async function removeAgySessionFiles(root: string, sessionId: string, rem
   }
   await remove(["brain", sessionId], true);
   await remove(["annotations", `${sessionId}.pbtxt`]);
+  if (failure) throw failure.error;
+}
+
+/** The same, with the conversations of the subagents it launched. Never for a fork, whose records may name its source's subagents. */
+export async function removeAgySessionFiles(root: string, sessionId: string, removed = new Set<string>()): Promise<void> {
+  if (!isAgyId(sessionId) || removed.has(sessionId)) return;
+  removed.add(sessionId);
+  // A subagent is a conversation of its own: its files go too, read from the
+  // parent's records before those go with the parent's brain.
+  for (const child of await listAgyChildIds(root, sessionId)) await removeAgySessionFiles(root, child, removed);
+  await removeAgyConversationFiles(root, sessionId).catch(() => {});
+}
+
+/** Delete what a session that keeps nothing leaves behind, as far as it can; a session that is kept is left alone. */
+async function removeThrowawayFiles(options: CreateAgySessionOptions, root: string, sessionId: string): Promise<void> {
+  if (options.forkSessionId) await removeAgyConversationFiles(root, sessionId).catch(() => {});
+  else if (options.isolated || options.ephemeral) await removeAgySessionFiles(root, sessionId);
 }
 
 /** Whether an isolated run's temp cwd holds only what agy itself creates:
@@ -370,6 +386,9 @@ export async function createAgySession(options: CreateAgySessionOptions): Promis
     }
   }
   if (options.ephemeral && options.resumeSessionId) throw new Error("ephemeral agy sessions cannot resume a session");
+  if (options.forkSessionId && (options.resumeSessionId || options.isolated || options.ephemeral)) {
+    throw new Error("a forked agy session cannot also resume, be isolated or be ephemeral");
+  }
   if (options.isolated) {
     if (options.resumeSessionId) throw new Error("isolated agy runs cannot resume a session");
     if (options.mcpServers?.length) throw new Error("isolated agy runs cannot take MCP servers");
@@ -403,25 +422,25 @@ export async function createAgySession(options: CreateAgySessionOptions): Promis
   const { client, whenExited, agent } = started;
   // The signal covers the whole open: closing the client rejects whatever
   // request (session/new, a setting) is still pending.
-  const abort = () => client.close();
-  options.signal?.addEventListener("abort", abort, { once: true });
+  const abort = closeOnAbort(client, options.signal);
   let openedId: string | undefined;
   try {
     if (options.signal?.aborted) throw new AbortError();
     return await openSession({
       options, cwd, root, client, whenExited, agent, removeTempCwd,
       onOpened: (id) => { openedId = id; },
+      holdFor: abort.holdFor,
     });
   } catch (error) {
     client.close();
-    if ((options.isolated || options.ephemeral) && openedId) {
+    if ((options.isolated || options.ephemeral || options.forkSessionId) && openedId) {
       await whenExited;
-      await removeAgySessionFiles(root, openedId);
+      await removeThrowawayFiles(options, root, openedId);
     }
     await removeTempCwd();
     throw options.signal?.aborted ? new AbortError() : error;
   } finally {
-    options.signal?.removeEventListener("abort", abort);
+    abort.dispose();
   }
 }
 
@@ -435,6 +454,8 @@ interface OpenContext {
   removeTempCwd: () => Promise<void>;
   /** agy has created the session: its files are there from here on. */
   onOpened: (sessionId: string) => void;
+  /** Lets a fork under way finish before an abort closes the client. */
+  holdFor: ReturnType<typeof closeOnAbort>["holdFor"];
 }
 
 function appendCapability(agent: AgyAgentInfo): boolean {
@@ -442,11 +463,6 @@ function appendCapability(agent: AgyAgentInfo): boolean {
   const antigravity = meta && isRecord(meta.antigravity) ? meta.antigravity : undefined;
   const systemPrompt = antigravity && isRecord(antigravity.systemPrompt) ? antigravity.systemPrompt : undefined;
   return systemPrompt?.append === true;
-}
-
-function capability(agent: AgyAgentInfo, group: string, name: string): boolean {
-  const section = agent.capabilities[group];
-  return isRecord(section) && (section[name] === true || isRecord(section[name]));
 }
 
 async function openSession(context: OpenContext): Promise<AgySession> {
@@ -1839,25 +1855,33 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     ? { _meta: { antigravity: { systemPrompt: { append: options.appendSystemPrompt } } } }
     : {};
   const openParams = { cwd, mcpServers: acpMcpServers(options.mcpServers ?? []), ...meta };
-  if (options.resumeSessionId && !capability(agent, "sessionCapabilities", "resume")) {
+  if (options.resumeSessionId && !hasCapability(agent.capabilities, "sessionCapabilities", "resume")) {
     throw new AgyTurnError("This agy cannot resume sessions", { kind: "unsupported", code: "resume_unsupported" });
   }
-  let opened: unknown;
-  try {
-    opened = options.resumeSessionId
-      ? await client.request("session/resume", { sessionId: options.resumeSessionId, ...openParams }, OPEN_TIMEOUT_MS)
-      : await client.request("session/new", openParams, OPEN_TIMEOUT_MS);
-  } catch (error) {
-    throw agyRequestError(error, "agy could not open the session");
-  }
-  const openedRecord = isRecord(opened) ? opened : {};
-  if (!options.resumeSessionId) {
-    if (typeof openedRecord.sessionId !== "string" || !openedRecord.sessionId) {
-      throw new AgyTurnError("agy did not return a session id");
+  let openedRecord: Record<string, unknown>;
+  if (options.forkSessionId) {
+    const fork = await context.holdFor(requestAgyFork(context, options.forkSessionId, openParams, OPEN_TIMEOUT_MS));
+    sessionId = fork.sessionId;
+    openedRecord = fork.opened;
+  } else {
+    let opened: unknown;
+    try {
+      opened = options.resumeSessionId
+        ? await client.request("session/resume", { sessionId: options.resumeSessionId, ...openParams }, OPEN_TIMEOUT_MS)
+        : await client.request("session/new", openParams, OPEN_TIMEOUT_MS);
+    } catch (error) {
+      throw agyRequestError(error, "agy could not open the session");
     }
-    sessionId = openedRecord.sessionId;
+    openedRecord = isRecord(opened) ? opened : {};
+    if (!options.resumeSessionId) {
+      if (typeof openedRecord.sessionId !== "string" || !openedRecord.sessionId) {
+        throw new AgyTurnError("agy did not return a session id");
+      }
+      sessionId = openedRecord.sessionId;
+    }
   }
   context.onOpened(sessionId);
+  if (options.signal?.aborted) throw new AbortError();
   applyModes(openedRecord.modes);
   applyConfig(openedRecord.configOptions);
   defaults.model = findOption(configOptions, "model")?.currentValue;
@@ -2043,12 +2067,12 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     if (run) finish(run, { error: new Error("agy session closed") });
     interruptAgents();
     closePromise = (async () => {
-      if (!wasClosed && capability(agent, "sessionCapabilities", "close")) {
+      if (!wasClosed && hasCapability(agent.capabilities, "sessionCapabilities", "close")) {
         await client.request("session/close", { sessionId }, CLOSE_TIMEOUT_MS).catch(() => {});
       }
       client.close();
       await whenExited;
-      if (isolated || options.ephemeral) await removeAgySessionFiles(root, sessionId);
+      await removeThrowawayFiles(options, root, sessionId);
       await context.removeTempCwd();
     })();
     return closePromise;

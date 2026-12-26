@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import { captureRequests, makeFakeChild, send, type FakeChild, type RpcMessage } from "./fake-child.js";
 
 export const SESSION = "11111111-2222-4333-8444-555555555555";
+export const FORK = "99999999-2222-4333-8444-555555555555";
 
 export function configOptions(values: { model?: string; thought?: string | null; mode?: string } = {}) {
   const model = values.model ?? "gemini-3.8-flash";
@@ -54,6 +55,10 @@ export interface FakeAgyOptions {
   version?: string;
   appendCapability?: boolean;
   image?: boolean;
+  /** False for an agy before 1.5.23, which can't fork a session. */
+  fork?: boolean;
+  /** What session/fork answers as the copy's id; FORK unless given. */
+  forkId?: unknown;
   /** Handles session/prompt; without it prompts stay open for the test. */
   onPrompt?: (message: RpcMessage, agy: FakeAgy) => void;
   onRequest?: (message: RpcMessage, agy: FakeAgy) => boolean | void;
@@ -104,7 +109,7 @@ export function fakeAgy(options: FakeAgyOptions = {}): FakeAgy {
           agentCapabilities: {
             loadSession: true,
             promptCapabilities: { image: options.image ?? true, audio: false, embeddedContext: true },
-            sessionCapabilities: { resume: {}, close: {}, load: {}, list: {} },
+            sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, ...(options.fork === false ? {} : { fork: {} }) },
             ...(options.appendCapability === false ? {} : { _meta: { antigravity: { systemPrompt: { append: true } } } }),
           },
         });
@@ -113,9 +118,11 @@ export function fakeAgy(options: FakeAgyOptions = {}): FakeAgy {
         agy.respond(message.id, {});
         return;
       case "session/new":
+      case "session/fork":
       case "session/resume":
         agy.respond(message.id, {
           ...(message.method === "session/new" ? { sessionId: SESSION } : {}),
+          ...(message.method === "session/fork" ? { sessionId: "forkId" in options ? options.forkId : FORK } : {}),
           modes: {
             currentModeId: "default",
             availableModes: [{ id: "default" }, { id: "accept-edits" }, { id: "auto" }, { id: "plan" }],
@@ -126,7 +133,7 @@ export function fakeAgy(options: FakeAgyOptions = {}): FakeAgy {
           agy.update({
             sessionUpdate: "available_commands_update",
             availableCommands: (options.commands ?? ["compact", "plan"]).map((name) => ({ name })),
-          });
+          }, message.method === "session/fork" ? FORK : SESSION);
         }
         return;
       case "session/set_config_option": {

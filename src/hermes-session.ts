@@ -33,7 +33,8 @@ import {
   TimeoutError,
   UnsupportedServerRequestError,
 } from "./errors.js";
-import { hasHermesCapability, hermesExecutable, hermesRequestError, startHermesAcp, type StartedHermesAcp } from "./hermes-client.js";
+import { hasCapability } from "./acp-config.js";
+import { hermesExecutable, hermesRequestError, startHermesAcp, type StartedHermesAcp } from "./hermes-client.js";
 import {
   hermesPaths,
   hermesToolResult,
@@ -355,10 +356,10 @@ async function openSession(context: OpenContext): Promise<HermesSession> {
   const note = (message: string) => safeCallback(() => options.onDiagnostic?.(message));
   const owns = isolated || options.ephemeral === true || options.forkSessionId !== undefined;
 
-  if (options.resumeSessionId && !agent.capabilities.loadSession && !hasHermesCapability(agent.capabilities, "sessionCapabilities", "resume")) {
+  if (options.resumeSessionId && !agent.capabilities.loadSession && !hasCapability(agent.capabilities, "sessionCapabilities", "resume")) {
     throw new HermesTurnError("This Hermes cannot resume sessions", { kind: "unsupported", code: "resume_unsupported" });
   }
-  if (options.forkSessionId && !hasHermesCapability(agent.capabilities, "sessionCapabilities", "fork")) {
+  if (options.forkSessionId && !hasCapability(agent.capabilities, "sessionCapabilities", "fork")) {
     throw new HermesTurnError("This Hermes cannot fork sessions", { kind: "unsupported", code: "fork_unsupported" });
   }
 

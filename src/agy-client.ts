@@ -5,6 +5,8 @@
  */
 import { spawn as nodeSpawn } from "node:child_process";
 import { version } from "../package.json";
+import { hasCapability } from "./acp-config.js";
+import { isAgyId } from "./agy-paths.js";
 import { AbortError, AgyAuthError, AgyTurnError } from "./errors.js";
 import { isRecord, raceTimeout } from "./internal.js";
 import { startJsonRpcProcess, type JsonRpcClient } from "./jsonrpc-process.js";
@@ -133,6 +135,54 @@ export function agyRequestError(error: unknown, fallback: string): Error {
     return error;
   }
   return new AgyTurnError(fallback, { cause: error });
+}
+
+/** How long an aborted fork waits for agy to name the copy it is making: a copy takes it 1 to 2 seconds. */
+const FORK_ABORT_WAIT_MS = 5_000;
+
+/** Closes `client` when `signal` aborts, which rejects whatever request is pending. A fork passed through `holdFor` may finish first, for a few seconds, so the caller learns which copy to delete. */
+export function closeOnAbort(client: JsonRpcClient, signal: AbortSignal | undefined): {
+  holdFor<T>(fork: Promise<T>): Promise<T>;
+  dispose(): void;
+} {
+  let held: Promise<unknown> | undefined;
+  const abort = (): void => {
+    if (!held) return client.close();
+    const close = () => client.close();
+    raceTimeout([held], FORK_ABORT_WAIT_MS, () => new AbortError()).then(close, close);
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  return {
+    holdFor(fork) {
+      held = fork;
+      return fork.finally(() => { held = undefined; });
+    },
+    dispose: () => signal?.removeEventListener("abort", abort),
+  };
+}
+
+/** Have agy copy the saved session `sourceId`, and answer the copy's id beside the rest of what agy said. The caller deletes the copy by that id, so one that could reach the source's files is refused: an id that isn't agy's kind, or the source's own, in any case a filesystem may treat as the same. */
+export async function requestAgyFork(
+  { client, agent }: Pick<StartedAgyAcp, "client" | "agent">,
+  sourceId: string,
+  params: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<{ sessionId: string; opened: Record<string, unknown> }> {
+  if (!hasCapability(agent.capabilities, "sessionCapabilities", "fork")) {
+    throw new AgyTurnError("This agy cannot fork sessions: it needs 1.5.23 or newer", { kind: "unsupported", code: "fork_unsupported" });
+  }
+  let forked: unknown;
+  try {
+    forked = await client.request("session/fork", { sessionId: sourceId, ...params }, timeoutMs);
+  } catch (error) {
+    throw agyRequestError(error, "agy could not fork the session");
+  }
+  const opened = isRecord(forked) ? forked : {};
+  const { sessionId } = opened;
+  if (typeof sessionId !== "string" || !isAgyId(sessionId) || sessionId.toLowerCase() === sourceId.toLowerCase()) {
+    throw new AgyTurnError("agy did not return a session id of the fork's own");
+  }
+  return { sessionId, opened };
 }
 
 function parseVersion(value: string | undefined): [number, number, number] | undefined {

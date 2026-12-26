@@ -15,7 +15,7 @@ import {
   type CreateAgySessionOptions,
 } from "../src/index.js";
 import type { AgyStepReader } from "../src/agy-outcome.js";
-import { answer, configOptions, fakeAgy, SESSION, tick, type FakeAgy, type FakeAgyOptions } from "./helpers/fake-agy.js";
+import { answer, configOptions, fakeAgy, FORK, SESSION, tick, type FakeAgy, type FakeAgyOptions } from "./helpers/fake-agy.js";
 import { writeCancelNotice, writeFollowUpMessage, writeLaunchMessage, writeReport, writeSubagent } from "./helpers/agy-brain.js";
 import type { RpcMessage } from "./helpers/fake-child.js";
 
@@ -2816,6 +2816,93 @@ describe("ephemeral sessions", () => {
 
   it("cannot resume a session", async () => {
     await expect(open(setup(), { ephemeral: true, resumeSessionId: "s" })).rejects.toThrow();
+  });
+});
+
+describe("forked sessions", () => {
+  /** agy's data folder with the source conversation, a subagent it launched, and the copy, whose records name that subagent too. */
+  function sourceAndCopy() {
+    const dir = home();
+    const root = join(dir, ".gemini", "antigravity-cli");
+    mkdirSync(join(root, "conversations"), { recursive: true });
+    for (const id of [SESSION, "child-1", FORK]) {
+      mkdirSync(join(root, "brain", id), { recursive: true });
+      writeFileSync(join(root, "conversations", `${id}.db`), "");
+    }
+    writeSubagent(root, SESSION, "child-1");
+    writeSubagent(root, FORK, "child-1");
+    return { env: { HOME: dir }, kept: () => readdirSync(join(root, "conversations")).sort() };
+  }
+  const SOURCE_FILES = [`${SESSION}.db`, "child-1.db"].sort();
+  const ALL_FILES = [...SOURCE_FILES, `${FORK}.db`].sort();
+
+  it("open a copy of the source, run on it, and delete only the copy's own files on close", async () => {
+    const { env, kept } = sourceAndCopy();
+    const agy = setup({
+      onPrompt(message, fake) {
+        fake.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Blue." } }, FORK);
+        fake.respond(message.id, { stopReason: "end_turn" });
+      },
+    });
+    const session = await open(agy, { forkSessionId: SESSION, appendSystemPrompt: "Be brief.", env });
+    expect(session.sessionId).toBe(FORK);
+    expect(agy.requests.find(({ method }) => method === "session/fork")?.params).toMatchObject({
+      sessionId: SESSION, cwd: "/tmp/project", mcpServers: [], _meta: { antigravity: { systemPrompt: { append: "Be brief." } } },
+    });
+    expect((await session.runTurn({ prompt: "Which colour?" })).text).toBe("Blue.");
+    expect(agy.prompts()[0]?.params).toMatchObject({ sessionId: FORK });
+    await session.close();
+    expect(kept()).toEqual(SOURCE_FILES);
+  });
+
+  it("delete only the copy's own files when opening fails after agy made it", async () => {
+    const { env, kept } = sourceAndCopy();
+    const agy = setup({
+      onRequest(message, fake) {
+        if (message.method !== "session/set_config_option") return false;
+        fake.fail(message.id, { code: -32603, message: "no" });
+        return true;
+      },
+    });
+    await expect(open(agy, { forkSessionId: SESSION, model: "claude-sonnet-4-6", env })).rejects.toThrow();
+    expect(kept()).toEqual(SOURCE_FILES);
+  });
+
+  it("delete a copy agy names after the open was aborted", async () => {
+    const { env, kept } = sourceAndCopy();
+    const controller = new AbortController();
+    const agy = setup({
+      onRequest(message, fake) {
+        if (message.method !== "session/fork") return false;
+        setTimeout(() => controller.abort(), 5);
+        setTimeout(() => fake.respond(message.id, { sessionId: FORK, configOptions: configOptions() }), 20);
+        return true;
+      },
+    });
+    await expect(open(agy, { forkSessionId: SESSION, signal: controller.signal, env })).rejects.toBeInstanceOf(AbortError);
+    expect(kept()).toEqual(SOURCE_FILES);
+  });
+
+  it.each([
+    ["the source's own id", SESSION],
+    ["the source's id in another case", SESSION.toUpperCase()],
+    ["an id that is a path", "../other"],
+    ["no string", 7],
+    ["nothing", undefined],
+  ])("refuse a copy named by %s, and delete nothing", async (_name, forkId) => {
+    const { env, kept } = sourceAndCopy();
+    await expect(open(setup({ forkId }), { forkSessionId: SESSION, env })).rejects.toBeInstanceOf(AgyTurnError);
+    expect(kept()).toEqual(ALL_FILES);
+  });
+
+  it("need an agy that can fork", async () => {
+    await expect(open(setup({ fork: false }), { forkSessionId: SESSION })).rejects.toMatchObject({ kind: "unsupported", code: "fork_unsupported" });
+  });
+
+  it("cannot also resume, be isolated or be ephemeral", async () => {
+    for (const extra of [{ resumeSessionId: "s" }, { isolated: true }, { ephemeral: true }]) {
+      await expect(open(setup(), { forkSessionId: SESSION, ...extra })).rejects.toThrow();
+    }
   });
 });
 

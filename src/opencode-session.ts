@@ -15,6 +15,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  hasCapability,
   acpMcpServers,
   findOption,
   imageBlock,
@@ -51,7 +52,6 @@ import { createDeferred, errorMessage, isRecord, raceTimeout, safeCallback, type
 import type { JsonRpcClient } from "./jsonrpc-process.js";
 import { opencodeChildEnv, opencodeLaunch, type OpencodePermissionMode } from "./opencode-config.js";
 import {
-  hasCapability,
   opencodeRequestError,
   startOpencodeAcp,
   type OpencodeAgentInfo,

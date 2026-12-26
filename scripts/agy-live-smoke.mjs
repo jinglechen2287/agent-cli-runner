@@ -13,6 +13,8 @@ import {
   createAgySession,
   createModelCatalogService,
   createProviderUpdateService,
+  deleteAgySession,
+  forkAgySession,
   runAgy,
 } from "../dist/index.js";
 
@@ -196,6 +198,34 @@ await step("S29", async () => {
   const catalog = await createModelCatalogService().getCatalog("agy", cwd);
   assert(catalog.models[0]?.id === "default" && catalog.models[0].isDefault, "default entry missing");
   return catalog.models.map((model) => `${model.id}[${model.efforts.map((effort) => effort.id).join("/")}]`);
+});
+
+// A copy made while the source is mid-turn, then one that is kept.
+await step("S31", async () => {
+  const source = await createAgySession({ cwd, dangerouslySkipPermissions: true });
+  const ask = "What codeword did I give you? Reply with just the word.";
+  let lasting;
+  try {
+    await source.runTurn({ prompt: "Remember this codeword: HERON. Reply with just OK." });
+    let started;
+    const running = new Promise((resolve) => { started = resolve; });
+    const turn = source.runTurn({ prompt: "Run the shell command `sleep 40` in the foreground, wait for it, then reply DONE.", onToolUse: () => started() });
+    let finished = false;
+    turn.finally(() => { finished = true; }).catch(() => {});
+    await Promise.race([running, turn]);
+    const side = await runAgy({ prompt: ask, cwd, forkSessionId: source.sessionId });
+    assert(!finished, "the source finished before the side fork answered, so the fork was not made mid-turn");
+    assert(/HERON/.test(side.text), `side fork said ${JSON.stringify(side.text)}`);
+    assert(side.sessionId !== source.sessionId, "the side fork ran on the source");
+    assert(/DONE/.test((await turn).text), "the source did not finish");
+    lasting = await forkAgySession(source.sessionId, { cwd });
+    const kept = await runAgy({ prompt: ask, cwd, resumeSessionId: lasting });
+    assert(/HERON/.test(kept.text), `kept fork said ${JSON.stringify(kept.text)}`);
+    return { side: side.text, kept: kept.text };
+  } finally {
+    if (lasting) await deleteAgySession(lasting);
+    await source.close();
+  }
 });
 
 await step("S30", async () => {

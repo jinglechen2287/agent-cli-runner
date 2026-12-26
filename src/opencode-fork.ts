@@ -5,7 +5,8 @@
 import { resolve } from "node:path";
 import { AbortError, OpencodeTurnError } from "./errors.js";
 import { isRecord } from "./internal.js";
-import { hasCapability, opencodeRequestError, startOpencodeAcp, type StartedOpencodeAcp } from "./opencode-client.js";
+import { hasCapability } from "./acp-config.js";
+import { opencodeRequestError, startOpencodeAcp, type StartedOpencodeAcp } from "./opencode-client.js";
 import { opencodeChildEnv, opencodeLaunch } from "./opencode-config.js";
 import { reserveOpencodeSession } from "./opencode-session.js";
 import type { SpawnFn } from "./types.js";

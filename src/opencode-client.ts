@@ -40,11 +40,8 @@ const CLIENT_INFO = { name: "agent-cli-runner", title: "Agent CLI Runner", versi
 /** Subagent work arrives as `opencode/session/child_update` notifications. */
 export const CHILD_SESSION_UPDATES = "opencode/child-session-updates";
 
-/** Whether `capabilities[group][name]` is advertised. */
-export function hasCapability(capabilities: Record<string, unknown>, group: string, name: string): boolean {
-  const section = capabilities[group];
-  return isRecord(section) && (section[name] === true || isRecord(section[name]));
-}
+/** OpenCode's own code for a used-up quota, since 2.6. The error's status and wait may be missing. */
+const QUOTA_EXHAUSTED = -32003;
 
 /** An OpenCode RPC failure as the session's typed error. OpenCode puts the
  * upstream HTTP status, and for rate limits the wait, in the error's `data`;
@@ -59,7 +56,7 @@ export function opencodeRequestError(error: unknown, fallback: string, now = Dat
   const text = message.toLowerCase();
   const codeOption = typeof code === "number" || typeof code === "string" ? { code } : {};
   const retryAfterMs = typeof details.retryAfterMs === "number" && details.retryAfterMs > 0 ? details.retryAfterMs : undefined;
-  if (status === 429 || /\b429\b|rate.?limit|quota|usage limit|too many requests|insufficient (credits|balance)/.test(text)) {
+  if (code === QUOTA_EXHAUSTED || status === 429 || /\b429\b|rate.?limit|quota|usage limit|too many requests|insufficient (credits|balance)/.test(text)) {
     return new OpencodeTurnError(message, {
       kind: "usage_limit",
       retryable: true,

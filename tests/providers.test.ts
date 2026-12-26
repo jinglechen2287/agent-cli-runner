@@ -20,7 +20,7 @@ describe("PROVIDER_CAPABILITIES", () => {
         readOnlyTurns: false, images: false, failedTurn: "rejects",
       },
       agy: {
-        serviceTiers: false, compactionFocus: true, sideFork: false, lastingFork: false, deleteSession: false,
+        serviceTiers: false, compactionFocus: true, sideFork: true, lastingFork: true, deleteSession: true,
         mcpStatus: false, mcpElicitation: false, toolHooks: false, permissionCallback: true,
         readOnlyTurns: false, images: true, failedTurn: "rejects",
       },

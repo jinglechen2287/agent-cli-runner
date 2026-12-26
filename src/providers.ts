@@ -91,9 +91,9 @@ export const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<Prov
     agy: frozen({
       serviceTiers: false,
       compactionFocus: true,
-      sideFork: false,
-      lastingFork: false,
-      deleteSession: false,
+      sideFork: true,
+      lastingFork: true,
+      deleteSession: true,
       mcpStatus: false,
       mcpElicitation: false,
       toolHooks: false,

@@ -14,9 +14,9 @@ function answerMcpElicitation(callback, request, signals) {
     if (signal.aborted) return Promise.resolve({ action: "cancel" });
     signal.addEventListener("abort", fire, { once: true });
   }
-  return new Promise((resolve9) => {
-    controller.signal.addEventListener("abort", () => resolve9({ action: "cancel" }), { once: true });
-    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve9, () => resolve9({ action: "cancel" }));
+  return new Promise((resolve10) => {
+    controller.signal.addEventListener("abort", () => resolve10({ action: "cancel" }), { once: true });
+    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve10, () => resolve10({ action: "cancel" }));
   }).finally(() => {
     for (const signal of signals) signal.removeEventListener("abort", fire);
   });
@@ -39,8 +39,8 @@ function createDeferred() {
   let settled = false;
   let resolvePromise;
   let rejectPromise;
-  const promise = new Promise((resolve9, reject) => {
-    resolvePromise = resolve9;
+  const promise = new Promise((resolve10, reject) => {
+    resolvePromise = resolve10;
     rejectPromise = reject;
   });
   return {
@@ -968,7 +968,7 @@ function spawnCli(options) {
   }
 }
 function execCli(executable, args, options) {
-  return new Promise((resolve9, reject) => {
+  return new Promise((resolve10, reject) => {
     const launch = launchCommand(executable, args, options.env, { cwd: options.cwd });
     const exited = createDeferred();
     let timedOut = false;
@@ -998,11 +998,11 @@ function execCli(executable, args, options) {
           return;
         }
         if (!error) {
-          resolve9({ stdout, stderr, exitCode: 0 });
+          resolve10({ stdout, stderr, exitCode: 0 });
           return;
         }
         if (typeof error.code === "number" && !error.killed) {
-          resolve9({ stdout, stderr, exitCode: error.code });
+          resolve10({ stdout, stderr, exitCode: error.code });
           return;
         }
         reject(Object.assign(error, { stdout, stderr }));
@@ -1077,12 +1077,12 @@ function terminateTree(kill, exited, { graceMs = SIGTERM_GRACE_MS, unref = false
     } catch {
     }
   };
-  const gaveUp = new Promise((resolve9) => {
+  const gaveUp = new Promise((resolve10) => {
     send("SIGTERM");
     killTimer = setTimeout(() => {
       if (exited.settled) return;
       send("SIGKILL");
-      giveUpTimer = setTimeout(resolve9, graceMs);
+      giveUpTimer = setTimeout(resolve10, graceMs);
       if (unref) giveUpTimer.unref?.();
     }, graceMs);
     if (unref) killTimer.unref?.();
@@ -1330,6 +1330,8 @@ function claudeSessionQueryOptions(opts, sessionId, executablePath, spawnClaudeC
     ...opts.allowedTools?.length ? { allowedTools: [...opts.allowedTools] } : {},
     ...opts.disallowedTools?.length ? { disallowedTools: [...opts.disallowedTools] } : {},
     ...opts.settingSources ? { settingSources: [...opts.settingSources] } : {},
+    // Over stdin: on the command line any process could read them. Claude Code older than 2.1.327 can't take them there, and exits.
+    settingsDelivery: "initialize",
     ...opts.settings !== void 0 ? { settings: opts.settings } : {},
     // An isolated fork has no tools, and refuses any it reaches for anyway; a
     // guarded fork keeps the caller's tools and guard as they are.
@@ -1397,8 +1399,8 @@ function createInputQueue() {
             continue;
           }
           if (ended) return;
-          await new Promise((resolve9) => {
-            wake = resolve9;
+          await new Promise((resolve10) => {
+            wake = resolve10;
           });
           wake = void 0;
         }
@@ -1593,7 +1595,7 @@ async function createClaudeSession(opts) {
     if (active) return Promise.reject(new Error("Claude session already has an active turn"));
     const { prompt, signal, timeoutMs, ...callbacks } = turnOptions;
     if (signal?.aborted) return Promise.reject(runAborted("claude"));
-    return new Promise((resolve9, reject) => {
+    return new Promise((resolve10, reject) => {
       let timeoutTimer;
       let graceTimer;
       const cleanup = () => {
@@ -1622,7 +1624,7 @@ async function createClaudeSession(opts) {
         mcpPollDeadline: Date.now() + MCP_STATUS_POLL_LIMIT_MS,
         resolve: (result) => {
           cleanup();
-          resolve9(result);
+          resolve10(result);
         },
         reject: (error) => {
           cleanup();
@@ -1772,7 +1774,7 @@ import { deleteSession, forkSession } from "@anthropic-ai/claude-agent-sdk";
 import { spawn as nodeSpawn3 } from "node:child_process";
 
 // package.json
-var version = "0.10.0";
+var version = "0.11.0";
 
 // src/jsonrpc-process.ts
 var DEFAULT_REQUEST_TIMEOUT_MS = 1e4;
@@ -1912,13 +1914,13 @@ function startJsonRpcProcess(options) {
     request(method, params = {}, requestTimeoutMs) {
       if (closed) return Promise.reject(new Error(`${label} is closed`));
       const id = nextId++;
-      return new Promise((resolve9, reject) => {
+      return new Promise((resolve10, reject) => {
         const limit = requestTimeoutMs === void 0 ? timeoutMs : requestTimeoutMs;
         const timer = limit === null ? void 0 : setTimeout(() => {
           pending.delete(id);
           reject(new TimeoutError(`${label} request timed out: ${method}`));
         }, limit);
-        pending.set(id, { resolve: resolve9, reject, timer });
+        pending.set(id, { resolve: resolve10, reject, timer });
         send({ id, method, params });
       });
     },
@@ -2453,6 +2455,10 @@ import { join as join2 } from "node:path";
 // src/acp-config.ts
 import { readFile, stat } from "node:fs/promises";
 import { extname as extname2 } from "node:path";
+function hasCapability(capabilities, group, name) {
+  const section = capabilities[group];
+  return isRecord(section) && (section[name] === true || isRecord(section[name]));
+}
 function parseConfigOptions(value) {
   if (!Array.isArray(value)) return void 0;
   return value.filter(isRecord).flatMap((option) => {
@@ -2638,10 +2644,10 @@ async function askAcpPermission(input3) {
   const fire = () => answered.abort();
   input3.ended.addEventListener("abort", fire, { once: true });
   try {
-    const answer = await new Promise((resolve9) => {
-      answered.signal.addEventListener("abort", () => resolve9(void 0), { once: true });
+    const answer = await new Promise((resolve10) => {
+      answered.signal.addEventListener("abort", () => resolve10(void 0), { once: true });
       if (input3.ended.aborted) {
-        resolve9(void 0);
+        resolve10(void 0);
         return;
       }
       Promise.resolve().then(() => callback({
@@ -2649,7 +2655,7 @@ async function askAcpPermission(input3) {
         toolCall: input3.toolCall,
         options: choices.map((choice) => ({ id: choice.optionId, name: choice.name ?? choice.optionId, kind: choice.kind ?? "" })),
         ...input3.paths ? { paths: input3.paths } : {}
-      }, { signal: answered.signal })).then((value) => resolve9(value), () => resolve9(void 0));
+      }, { signal: answered.signal })).then((value) => resolve10(value), () => resolve10(void 0));
     });
     if (answered.signal.aborted) return ACP_CANCELLED;
     if (answer === void 0) return acpRejected(kind, choices);
@@ -2662,6 +2668,40 @@ async function askAcpPermission(input3) {
 
 // src/agy-client.ts
 import { spawn as nodeSpawn4 } from "node:child_process";
+
+// src/agy-paths.ts
+import { lstat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+var AGY_DEFAULT_APP_DATA_DIR = "antigravity-cli";
+function agyGeminiDir(options) {
+  if (options.geminiDir) return options.geminiDir;
+  const { env } = options;
+  if (env.GEMINI_HOME) return env.GEMINI_HOME;
+  return join(env.HOME ?? env.USERPROFILE ?? homedir(), ".gemini");
+}
+function agyDataRoot(options) {
+  return join(agyGeminiDir(options), options.appDataDir ?? AGY_DEFAULT_APP_DATA_DIR);
+}
+function isAgyId(id) {
+  return /^[\w-]+$/.test(id);
+}
+var SAFE_SEGMENT = /^[\w.-]+$/;
+async function literalPath(root, segments) {
+  let path = root;
+  for (const segment of segments) {
+    if (!SAFE_SEGMENT.test(segment) || segment === "." || segment === "..") return void 0;
+    path = join(path, segment);
+    try {
+      if ((await lstat(path)).isSymbolicLink()) return void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  return path;
+}
+
+// src/agy-client.ts
 var INITIALIZE_TIMEOUT_MS = 9e4;
 var AUTHENTICATE_TIMEOUT_MS = 3e4;
 var MIN_AGY_VERSION = [1, 5, 0];
@@ -2729,6 +2769,42 @@ function agyRequestError(error, fallback) {
     return error;
   }
   return new AgyTurnError(fallback, { cause: error });
+}
+var FORK_ABORT_WAIT_MS = 5e3;
+function closeOnAbort(client, signal) {
+  let held;
+  const abort = () => {
+    if (!held) return client.close();
+    const close = () => client.close();
+    raceTimeout([held], FORK_ABORT_WAIT_MS, () => new AbortError()).then(close, close);
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  return {
+    holdFor(fork) {
+      held = fork;
+      return fork.finally(() => {
+        held = void 0;
+      });
+    },
+    dispose: () => signal?.removeEventListener("abort", abort)
+  };
+}
+async function requestAgyFork({ client, agent }, sourceId, params, timeoutMs) {
+  if (!hasCapability(agent.capabilities, "sessionCapabilities", "fork")) {
+    throw new AgyTurnError("This agy cannot fork sessions: it needs 1.5.23 or newer", { kind: "unsupported", code: "fork_unsupported" });
+  }
+  let forked;
+  try {
+    forked = await client.request("session/fork", { sessionId: sourceId, ...params }, timeoutMs);
+  } catch (error) {
+    throw agyRequestError(error, "agy could not fork the session");
+  }
+  const opened = isRecord(forked) ? forked : {};
+  const { sessionId } = opened;
+  if (typeof sessionId !== "string" || !isAgyId(sessionId) || sessionId.toLowerCase() === sourceId.toLowerCase()) {
+    throw new AgyTurnError("agy did not return a session id of the fork's own");
+  }
+  return { sessionId, opened };
 }
 function parseVersion(value) {
   const match = value ? /(\d+)\.(\d+)\.(\d+)/.exec(value) : null;
@@ -2828,40 +2904,6 @@ async function startAgyAcp(options) {
 
 // src/agy-children.ts
 import { readdir, readFile as readFile2, stat as stat2 } from "node:fs/promises";
-
-// src/agy-paths.ts
-import { lstat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
-var AGY_DEFAULT_APP_DATA_DIR = "antigravity-cli";
-function agyGeminiDir(options) {
-  if (options.geminiDir) return options.geminiDir;
-  const { env } = options;
-  if (env.GEMINI_HOME) return env.GEMINI_HOME;
-  return join(env.HOME ?? env.USERPROFILE ?? homedir(), ".gemini");
-}
-function agyDataRoot(options) {
-  return join(agyGeminiDir(options), options.appDataDir ?? AGY_DEFAULT_APP_DATA_DIR);
-}
-function isAgyId(id) {
-  return /^[\w-]+$/.test(id);
-}
-var SAFE_SEGMENT = /^[\w.-]+$/;
-async function literalPath(root, segments) {
-  let path = root;
-  for (const segment of segments) {
-    if (!SAFE_SEGMENT.test(segment) || segment === "." || segment === "..") return void 0;
-    path = join(path, segment);
-    try {
-      if ((await lstat(path)).isSymbolicLink()) return void 0;
-    } catch {
-      return void 0;
-    }
-  }
-  return path;
-}
-
-// src/agy-children.ts
 var MAX_FILES = 256;
 var MAX_FILE_BYTES = 1024 * 1024;
 async function readJsonFiles(dir, limit = MAX_FILES) {
@@ -3347,17 +3389,17 @@ var PROMPT_AGENT_CHECK_MS = 5e3;
 var LOST_AGENT_MS = 12e4;
 var OUTCOME_POLL_DELAYS_MS = [25, 50, 100, 200, 400];
 var STEP_INDEX_RETRY_DELAYS_MS = [50, 100];
-async function removeAgySessionFiles(root, sessionId, removed = /* @__PURE__ */ new Set()) {
-  if (!isAgyId(sessionId) || removed.has(sessionId)) return;
-  removed.add(sessionId);
-  for (const child of await listAgyChildIds(root, sessionId)) await removeAgySessionFiles(root, child, removed);
+async function removeAgyConversationFiles(root, sessionId) {
+  if (!isAgyId(sessionId)) return;
+  let failure2;
   const remove = async (segments, recursive = false) => {
     const path = join2(root, ...segments);
     try {
       const info = await lstat2(path);
       if (info.isSymbolicLink()) return;
       await rm(path, { recursive, force: true });
-    } catch {
+    } catch (error) {
+      if (!isRecord(error) || error.code !== "ENOENT") failure2 ??= { error };
     }
   };
   for (const suffix of [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"]) {
@@ -3365,6 +3407,19 @@ async function removeAgySessionFiles(root, sessionId, removed = /* @__PURE__ */ 
   }
   await remove(["brain", sessionId], true);
   await remove(["annotations", `${sessionId}.pbtxt`]);
+  if (failure2) throw failure2.error;
+}
+async function removeAgySessionFiles(root, sessionId, removed = /* @__PURE__ */ new Set()) {
+  if (!isAgyId(sessionId) || removed.has(sessionId)) return;
+  removed.add(sessionId);
+  for (const child of await listAgyChildIds(root, sessionId)) await removeAgySessionFiles(root, child, removed);
+  await removeAgyConversationFiles(root, sessionId).catch(() => {
+  });
+}
+async function removeThrowawayFiles(options, root, sessionId) {
+  if (options.forkSessionId) await removeAgyConversationFiles(root, sessionId).catch(() => {
+  });
+  else if (options.isolated || options.ephemeral) await removeAgySessionFiles(root, sessionId);
 }
 async function workspaceUntouched(cwd) {
   const allowed = { ".agents": "skills", ".gemini": "skills" };
@@ -3397,6 +3452,9 @@ async function createAgySession(options) {
     }
   }
   if (options.ephemeral && options.resumeSessionId) throw new Error("ephemeral agy sessions cannot resume a session");
+  if (options.forkSessionId && (options.resumeSessionId || options.isolated || options.ephemeral)) {
+    throw new Error("a forked agy session cannot also resume, be isolated or be ephemeral");
+  }
   if (options.isolated) {
     if (options.resumeSessionId) throw new Error("isolated agy runs cannot resume a session");
     if (options.mcpServers?.length) throw new Error("isolated agy runs cannot take MCP servers");
@@ -3428,8 +3486,7 @@ async function createAgySession(options) {
     throw error;
   }
   const { client, whenExited, agent } = started;
-  const abort = () => client.close();
-  options.signal?.addEventListener("abort", abort, { once: true });
+  const abort = closeOnAbort(client, options.signal);
   let openedId;
   try {
     if (options.signal?.aborted) throw new AbortError();
@@ -3443,18 +3500,19 @@ async function createAgySession(options) {
       removeTempCwd,
       onOpened: (id) => {
         openedId = id;
-      }
+      },
+      holdFor: abort.holdFor
     });
   } catch (error) {
     client.close();
-    if ((options.isolated || options.ephemeral) && openedId) {
+    if ((options.isolated || options.ephemeral || options.forkSessionId) && openedId) {
       await whenExited;
-      await removeAgySessionFiles(root, openedId);
+      await removeThrowawayFiles(options, root, openedId);
     }
     await removeTempCwd();
     throw options.signal?.aborted ? new AbortError() : error;
   } finally {
-    options.signal?.removeEventListener("abort", abort);
+    abort.dispose();
   }
 }
 function appendCapability(agent) {
@@ -3462,10 +3520,6 @@ function appendCapability(agent) {
   const antigravity = meta && isRecord(meta.antigravity) ? meta.antigravity : void 0;
   const systemPrompt = antigravity && isRecord(antigravity.systemPrompt) ? antigravity.systemPrompt : void 0;
   return systemPrompt?.append === true;
-}
-function capability(agent, group, name) {
-  const section = agent.capabilities[group];
-  return isRecord(section) && (section[name] === true || isRecord(section[name]));
 }
 async function openSession(context) {
   const { options, cwd, root, client, whenExited, agent } = context;
@@ -3972,14 +4026,14 @@ async function openSession(context) {
   const dbPath = () => isAgyId(sessionId) ? join2(root, "conversations", `${sessionId}.db`) : void 0;
   const sleepAbortable = (ms, signal) => {
     if (signal.aborted) return Promise.resolve(false);
-    return new Promise((resolve9) => {
+    return new Promise((resolve10) => {
       const onAbort = () => {
         clearTimeout(timer);
-        resolve9(false);
+        resolve10(false);
       };
       const timer = setTimeout(() => {
         signal.removeEventListener("abort", onAbort);
-        resolve9(!signal.aborted);
+        resolve10(!signal.aborted);
       }, ms);
       timer.unref?.();
       signal.addEventListener("abort", onAbort, { once: true });
@@ -4631,23 +4685,31 @@ ${prompt}` : prompt
   };
   const meta = options.appendSystemPrompt && appendViaMeta ? { _meta: { antigravity: { systemPrompt: { append: options.appendSystemPrompt } } } } : {};
   const openParams = { cwd, mcpServers: acpMcpServers(options.mcpServers ?? []), ...meta };
-  if (options.resumeSessionId && !capability(agent, "sessionCapabilities", "resume")) {
+  if (options.resumeSessionId && !hasCapability(agent.capabilities, "sessionCapabilities", "resume")) {
     throw new AgyTurnError("This agy cannot resume sessions", { kind: "unsupported", code: "resume_unsupported" });
   }
-  let opened;
-  try {
-    opened = options.resumeSessionId ? await client.request("session/resume", { sessionId: options.resumeSessionId, ...openParams }, OPEN_TIMEOUT_MS) : await client.request("session/new", openParams, OPEN_TIMEOUT_MS);
-  } catch (error) {
-    throw agyRequestError(error, "agy could not open the session");
-  }
-  const openedRecord = isRecord(opened) ? opened : {};
-  if (!options.resumeSessionId) {
-    if (typeof openedRecord.sessionId !== "string" || !openedRecord.sessionId) {
-      throw new AgyTurnError("agy did not return a session id");
+  let openedRecord;
+  if (options.forkSessionId) {
+    const fork = await context.holdFor(requestAgyFork(context, options.forkSessionId, openParams, OPEN_TIMEOUT_MS));
+    sessionId = fork.sessionId;
+    openedRecord = fork.opened;
+  } else {
+    let opened;
+    try {
+      opened = options.resumeSessionId ? await client.request("session/resume", { sessionId: options.resumeSessionId, ...openParams }, OPEN_TIMEOUT_MS) : await client.request("session/new", openParams, OPEN_TIMEOUT_MS);
+    } catch (error) {
+      throw agyRequestError(error, "agy could not open the session");
     }
-    sessionId = openedRecord.sessionId;
+    openedRecord = isRecord(opened) ? opened : {};
+    if (!options.resumeSessionId) {
+      if (typeof openedRecord.sessionId !== "string" || !openedRecord.sessionId) {
+        throw new AgyTurnError("agy did not return a session id");
+      }
+      sessionId = openedRecord.sessionId;
+    }
   }
   context.onOpened(sessionId);
+  if (options.signal?.aborted) throw new AbortError();
   applyModes(openedRecord.modes);
   applyConfig(openedRecord.configOptions);
   defaults.model = findOption(configOptions, "model")?.currentValue;
@@ -4797,13 +4859,13 @@ ${prompt}` : prompt
     if (run) finish(run, { error: new Error("agy session closed") });
     interruptAgents();
     closePromise = (async () => {
-      if (!wasClosed && capability(agent, "sessionCapabilities", "close")) {
+      if (!wasClosed && hasCapability(agent.capabilities, "sessionCapabilities", "close")) {
         await client.request("session/close", { sessionId }, CLOSE_TIMEOUT_MS).catch(() => {
         });
       }
       client.close();
       await whenExited;
-      if (isolated || options.ephemeral) await removeAgySessionFiles(root, sessionId);
+      await removeThrowawayFiles(options, root, sessionId);
       await context.removeTempCwd();
     })();
     return closePromise;
@@ -5050,10 +5112,7 @@ var INITIALIZE_TIMEOUT_MS2 = 6e4;
 var SUPPORTED_MAJOR = 2;
 var CLIENT_INFO3 = { name: "agent-cli-runner", title: "Agent CLI Runner", version };
 var CHILD_SESSION_UPDATES = "opencode/child-session-updates";
-function hasCapability(capabilities, group, name) {
-  const section = capabilities[group];
-  return isRecord(section) && (section[name] === true || isRecord(section[name]));
-}
+var QUOTA_EXHAUSTED2 = -32003;
 function opencodeRequestError(error, fallback, now = Date.now()) {
   if (error instanceof OpencodeTurnError || error instanceof AbortError) return error;
   if (!(error instanceof Error)) return new OpencodeTurnError(fallback, { cause: error });
@@ -5064,7 +5123,7 @@ function opencodeRequestError(error, fallback, now = Date.now()) {
   const text3 = message.toLowerCase();
   const codeOption = typeof code === "number" || typeof code === "string" ? { code } : {};
   const retryAfterMs = typeof details2.retryAfterMs === "number" && details2.retryAfterMs > 0 ? details2.retryAfterMs : void 0;
-  if (status2 === 429 || /\b429\b|rate.?limit|quota|usage limit|too many requests|insufficient (credits|balance)/.test(text3)) {
+  if (code === QUOTA_EXHAUSTED2 || status2 === 429 || /\b429\b|rate.?limit|quota|usage limit|too many requests|insufficient (credits|balance)/.test(text3)) {
     return new OpencodeTurnError(message, {
       kind: "usage_limit",
       retryable: true,
@@ -6456,12 +6515,58 @@ async function runOpencode(opts) {
   }
 }
 
-// src/opencode-fork.ts
+// src/agy-fork.ts
 import { resolve as resolve3 } from "node:path";
-var REQUEST_TIMEOUT_MS = 3e4;
+var FORK_TIMEOUT_MS = 6e4;
 var CLOSE_TIMEOUT_MS3 = 2e3;
-async function withOpencode(sessionId, options, use) {
+async function forkAgySession(sessionId, options) {
+  const { signal, geminiDir, appDataDir } = options;
+  const env = options.env ?? process.env;
   const cwd = resolve3(options.cwd);
+  const started = await startAgyAcp({
+    cwd,
+    env,
+    ...options.executablePath ? { executablePath: options.executablePath } : {},
+    ...options.spawnFn ? { spawnFn: options.spawnFn } : {},
+    ...signal ? { signal } : {},
+    ...geminiDir ? { geminiDir } : {},
+    ...appDataDir ? { appDataDir } : {}
+  });
+  const abort = closeOnAbort(started.client, signal);
+  let copy;
+  try {
+    if (signal?.aborted) throw new AbortError();
+    copy = (await abort.holdFor(requestAgyFork(started, sessionId, { cwd, mcpServers: [] }, FORK_TIMEOUT_MS))).sessionId;
+    if (signal?.aborted) throw new AbortError();
+    if (hasCapability(started.agent.capabilities, "sessionCapabilities", "close")) {
+      await started.client.request("session/close", { sessionId: copy }, CLOSE_TIMEOUT_MS3).catch(() => {
+      });
+    }
+    if (signal?.aborted) throw new AbortError();
+    return copy;
+  } catch (error) {
+    if (!signal?.aborted) throw error;
+    started.client.close();
+    await started.whenExited;
+    if (copy) await deleteAgySession(copy, options).catch(() => {
+    });
+    throw new AbortError();
+  } finally {
+    abort.dispose();
+    started.client.close();
+    await started.whenExited;
+  }
+}
+async function deleteAgySession(sessionId, options = {}) {
+  await removeAgyConversationFiles(agyDataRoot({ geminiDir: options.geminiDir, appDataDir: options.appDataDir, env: options.env ?? process.env }), sessionId);
+}
+
+// src/opencode-fork.ts
+import { resolve as resolve4 } from "node:path";
+var REQUEST_TIMEOUT_MS = 3e4;
+var CLOSE_TIMEOUT_MS4 = 2e3;
+async function withOpencode(sessionId, options, use) {
+  const cwd = resolve4(options.cwd);
   const release = reserveOpencodeSession(sessionId);
   try {
     const started = await startOpencodeAcp({
@@ -6503,7 +6608,7 @@ async function forkOpencodeSession(sessionId, options) {
     const id = isRecord(forked) && typeof forked.sessionId === "string" ? forked.sessionId : void 0;
     if (!id) throw new OpencodeTurnError("OpenCode did not return the fork's session id");
     if (hasCapability(agent.capabilities, "sessionCapabilities", "close")) {
-      await client.request("session/close", { sessionId: id }, CLOSE_TIMEOUT_MS3).catch(() => {
+      await client.request("session/close", { sessionId: id }, CLOSE_TIMEOUT_MS4).catch(() => {
       });
     }
     return id;
@@ -6525,11 +6630,11 @@ async function deleteOpencodeSession(sessionId, options) {
 // src/hermes-session.ts
 import { mkdtemp as mkdtemp3, rm as rm3 } from "node:fs/promises";
 import { tmpdir as tmpdir3 } from "node:os";
-import { join as join4, resolve as resolve6 } from "node:path";
+import { join as join4, resolve as resolve7 } from "node:path";
 
 // src/hermes-client.ts
 import { spawn as nodeSpawn6 } from "node:child_process";
-import { resolve as resolve4 } from "node:path";
+import { resolve as resolve5 } from "node:path";
 var HERMES_MIN_VERSION = "0.23.5";
 var INITIALIZE_TIMEOUT_MS3 = 9e4;
 var CLIENT_INFO4 = { name: "agent-cli-runner", title: "Agent CLI Runner", version };
@@ -6545,7 +6650,7 @@ function hermesProfileArgs(profile) {
   return ["-p", profile];
 }
 function hermesExecutable(cwd, executablePath) {
-  return executablePath && /[\\/]/.test(executablePath) ? resolve4(cwd, executablePath) : executablePath;
+  return executablePath && /[\\/]/.test(executablePath) ? resolve5(cwd, executablePath) : executablePath;
 }
 function versionAtLeast(value, minimum) {
   const parse = (text3) => /^(\d+)\.(\d+)\.(\d+)/.exec(text3)?.slice(1).map(Number);
@@ -6556,10 +6661,6 @@ function versionAtLeast(value, minimum) {
     if (have[index] !== want[index]) return have[index] > want[index];
   }
   return true;
-}
-function hasHermesCapability(capabilities, group, name) {
-  const section = capabilities[group];
-  return isRecord(section) && (section[name] === true || isRecord(section[name]));
 }
 function details(error) {
   const data = error.data;
@@ -6803,7 +6904,7 @@ function hermesTurnUsage(current, previous, context, model) {
 var NO_USAGE = Object.freeze({ inputTokens: 0, cachedReadTokens: 0, outputTokens: 0 });
 
 // src/hermes-sessions.ts
-import { resolve as resolve5 } from "node:path";
+import { resolve as resolve6 } from "node:path";
 function defaultHermesExec(executablePath = "hermes") {
   return (args, options) => execCli(executablePath, args, options);
 }
@@ -6825,15 +6926,15 @@ function assertHermesSessionId(sessionId, { full = false } = {}) {
     );
   }
 }
-var FORK_TIMEOUT_MS = 6e4;
+var FORK_TIMEOUT_MS2 = 6e4;
 var DELETE_TIMEOUT_MS2 = 3e4;
 var DELETE_RETRY_MS = [250, 500, 1e3, 2e3];
 async function forkHermesSession(sessionId, options) {
   assertHermesSessionId(sessionId);
   if (options.signal?.aborted) throw new AbortError();
   const release = hermesSessions.reserve(hermesSessionKey(options.profile, sessionId));
-  const cwd = resolve5(options.cwd);
-  const timeoutMs = options.timeoutMs ?? FORK_TIMEOUT_MS;
+  const cwd = resolve6(options.cwd);
+  const timeoutMs = options.timeoutMs ?? FORK_TIMEOUT_MS2;
   const controller = new AbortController();
   const stop = () => controller.abort();
   options.signal?.addEventListener("abort", stop, { once: true });
@@ -6995,7 +7096,7 @@ async function createHermesSession(input3) {
   const env = childEnv("hermes", input3.env ?? process.env);
   const executablePath = hermesExecutable(input3.cwd, input3.executablePath);
   const options = executablePath ? { ...input3, executablePath } : input3;
-  const cwd = options.isolated ? await mkdtemp3(join4(tmpdir3(), "agent-cli-runner-hermes-")) : resolve6(options.cwd);
+  const cwd = options.isolated ? await mkdtemp3(join4(tmpdir3(), "agent-cli-runner-hermes-")) : resolve7(options.cwd);
   const removeTempCwd = async () => {
     if (options.isolated) await rm3(cwd, { recursive: true, force: true }).catch(() => {
     });
@@ -7059,10 +7160,10 @@ async function openSession3(context) {
   const servers = (options.mcpServers ?? []).map((server) => server.name);
   const note = (message) => safeCallback(() => options.onDiagnostic?.(message));
   const owns = isolated || options.ephemeral === true || options.forkSessionId !== void 0;
-  if (options.resumeSessionId && !agent.capabilities.loadSession && !hasHermesCapability(agent.capabilities, "sessionCapabilities", "resume")) {
+  if (options.resumeSessionId && !agent.capabilities.loadSession && !hasCapability(agent.capabilities, "sessionCapabilities", "resume")) {
     throw new HermesTurnError("This Hermes cannot resume sessions", { kind: "unsupported", code: "resume_unsupported" });
   }
-  if (options.forkSessionId && !hasHermesCapability(agent.capabilities, "sessionCapabilities", "fork")) {
+  if (options.forkSessionId && !hasCapability(agent.capabilities, "sessionCapabilities", "fork")) {
     throw new HermesTurnError("This Hermes cannot fork sessions", { kind: "unsupported", code: "fork_unsupported" });
   }
   let sessionId = options.resumeSessionId ?? "";
@@ -8716,7 +8817,7 @@ async function runIsolatedCodex(opts) {
     cwd: opts.cwd,
     env: childEnv("codex", opts.env ?? process.env)
   });
-  return new Promise((resolve9, reject) => {
+  return new Promise((resolve10, reject) => {
     let settled = false;
     let sessionId;
     let finalText = "";
@@ -8811,7 +8912,7 @@ async function runIsolatedCodex(opts) {
         reject(fatalError);
         return;
       }
-      resolve9({
+      resolve10({
         text: finalText.trim(),
         exitCode: code ?? -1,
         ...sessionId ? { sessionId } : {},
@@ -8940,9 +9041,9 @@ var PROVIDER_CAPABILITIES = Object.freeze({
   agy: frozen({
     serviceTiers: false,
     compactionFocus: true,
-    sideFork: false,
-    lastingFork: false,
-    deleteSession: false,
+    sideFork: true,
+    lastingFork: true,
+    deleteSession: true,
     mcpStatus: false,
     mcpElicitation: false,
     toolHooks: false,
@@ -9019,7 +9120,7 @@ async function listAgyModels(executablePath, _cwd, { env = process.env, ...folde
 import { spawn as spawn2 } from "node:child_process";
 import { mkdtemp as mkdtemp6, rm as rm6 } from "node:fs/promises";
 import { tmpdir as tmpdir6 } from "node:os";
-import { join as join7, resolve as resolve7 } from "node:path";
+import { join as join7, resolve as resolve8 } from "node:path";
 var tools = {
   read_file: "Read",
   write: "Write",
@@ -9093,7 +9194,7 @@ async function connect(options) {
   const proc = startJsonRpcProcess({
     cli: "grok",
     label: "Grok Build",
-    cwd: resolve7(options.cwd),
+    cwd: resolve8(options.cwd),
     command: options.executablePath ?? "grok",
     args,
     env: childEnv("grok", options.env),
@@ -9179,7 +9280,7 @@ async function openSession4(options, discovering) {
       }
     }
     const opened = await client.request(id ? "session/load" : "session/new", {
-      cwd: resolve7(options.cwd),
+      cwd: resolve8(options.cwd),
       mcpServers: acpMcpServers(options.mcpServers ?? []),
       ...id ? { sessionId: id } : {}
     }).catch((error) => {
@@ -9399,11 +9500,11 @@ async function listGrokModels(options) {
 }
 
 // src/opencode-models.ts
-import { resolve as resolve8 } from "node:path";
+import { resolve as resolve9 } from "node:path";
 var DISCOVERY_TIMEOUT_MS3 = 3e4;
-var CLOSE_TIMEOUT_MS4 = 5e3;
+var CLOSE_TIMEOUT_MS5 = 5e3;
 async function listOpencodeModels(executablePath, folder, options = {}) {
-  const cwd = resolve8(folder);
+  const cwd = resolve9(folder);
   const env = opencodeChildEnv(options.env ?? process.env, opencodeLaunch({ role: "session" }));
   const launch = { executablePath, cwd, env, ...options.spawnFn ? { spawnFn: options.spawnFn } : {} };
   const start = (signal) => startOpencodeAcp({ ...launch, signal });
@@ -9437,7 +9538,7 @@ async function listOpencodeModels(executablePath, folder, options = {}) {
       if (hasCapability(agent.capabilities, "sessionCapabilities", "delete")) {
         await deleteOpencodeSessions({ ids: [sessionId], ...alive ? { client } : {}, start });
       } else if (alive) {
-        await client.request("session/close", { sessionId }, CLOSE_TIMEOUT_MS4).catch(() => {
+        await client.request("session/close", { sessionId }, CLOSE_TIMEOUT_MS5).catch(() => {
         });
       }
     }
@@ -10292,9 +10393,9 @@ function createProviderUpdateService(config = {}, deps = {}) {
   const agyInstall = deps.resolveAgyInstall ?? resolveAgyInstall;
   const opencodeInstall = deps.resolveOpencodeInstall ?? resolveOpencodeInstall;
   const brewQueue = createBrewQueue();
-  async function resolved(resolve9, fallback) {
+  async function resolved(resolve10, fallback) {
     try {
-      return await resolve9();
+      return await resolve10();
     } catch {
       return fallback;
     }
@@ -10869,9 +10970,11 @@ export {
   createModelCatalogService,
   createOpencodeSession,
   createProviderUpdateService,
+  deleteAgySession,
   deleteClaudeSession,
   deleteHermesSession,
   deleteOpencodeSession,
+  forkAgySession,
   forkClaudeSession,
   forkCodexThread,
   forkHermesSession,

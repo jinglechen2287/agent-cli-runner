@@ -19,6 +19,11 @@ describe("opencodeRequestError", () => {
     expect(opencodeRequestError(rpc("Request failed", { status: 401 }), "failed")).toMatchObject({ kind: "auth_required" });
   });
 
+  it("reads OpenCode's own code for a used-up quota, whose error may carry no status", () => {
+    const quota = Object.assign(new Error("Weekly limit reached"), { code: -32003, data: { service: "session", errorName: "provider.quota" } });
+    expect(opencodeRequestError(quota, "failed")).toMatchObject({ kind: "usage_limit", retryable: true, code: -32003 });
+  });
+
   it("falls back to the message, then to a provider error", () => {
     expect(opencodeRequestError(rpc("429 Too Many Requests"), "failed")).toMatchObject({ kind: "usage_limit" });
     expect(opencodeRequestError(rpc("Run opencode auth login"), "failed")).toMatchObject({ kind: "auth_required" });

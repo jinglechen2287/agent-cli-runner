@@ -330,6 +330,8 @@ export function claudeSessionQueryOptions(
     ...(opts.allowedTools?.length ? { allowedTools: [...opts.allowedTools] } : {}),
     ...(opts.disallowedTools?.length ? { disallowedTools: [...opts.disallowedTools] } : {}),
     ...(opts.settingSources ? { settingSources: [...opts.settingSources] } : {}),
+    // Over stdin: on the command line any process could read them. Claude Code older than 2.1.327 can't take them there, and exits.
+    settingsDelivery: "initialize",
     ...(opts.settings !== undefined ? { settings: opts.settings as NonNullable<Options["settings"]> } : {}),
     // An isolated fork has no tools, and refuses any it reaches for anyway; a
     // guarded fork keeps the caller's tools and guard as they are.

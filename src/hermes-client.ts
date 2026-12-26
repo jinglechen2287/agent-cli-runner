@@ -79,12 +79,6 @@ export function versionAtLeast(value: string, minimum: string): boolean {
   return true;
 }
 
-/** Whether `capabilities[group][name]` is advertised. */
-export function hasHermesCapability(capabilities: Record<string, unknown>, group: string, name: string): boolean {
-  const section = capabilities[group];
-  return isRecord(section) && (section[name] === true || isRecord(section[name]));
-}
-
 /** Where a request failed: before any prompt reached Hermes, or after one did. */
 export type HermesRequestPhase = "open" | "prompt";
 

@@ -17,6 +17,12 @@ export interface ConfigOption {
   values: Array<{ value: string; name?: string }>;
 }
 
+/** Whether an agent advertised `name` in a `group` of its capabilities: true, or an object of its details. */
+export function hasCapability(capabilities: Record<string, unknown>, group: string, name: string): boolean {
+  const section = capabilities[group];
+  return isRecord(section) && (section[name] === true || isRecord(section[name]));
+}
+
 /** The well-formed options of a `configOptions` list, or undefined when the
  * value is no list at all. */
 export function parseConfigOptions(value: unknown): ConfigOption[] | undefined {

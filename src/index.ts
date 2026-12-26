@@ -68,6 +68,8 @@ export type {
   OpencodeTurnOptions,
 } from "./opencode-session.js";
 export type { OpencodePermissionMode } from "./opencode-config.js";
+export { deleteAgySession, forkAgySession } from "./agy-fork.js";
+export type { AgySessionFolder, ForkAgySessionOptions } from "./agy-fork.js";
 export { deleteOpencodeSession, forkOpencodeSession } from "./opencode-fork.js";
 export type { OpencodeSessionToolOptions } from "./opencode-fork.js";
 export { runHermes } from "./run-hermes.js";
