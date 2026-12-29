@@ -367,6 +367,14 @@ describe("whether an agy process is current", () => {
     await process.close();
   });
 
+  it("doesn't change with the descriptions of tools the model is given directly", async () => {
+    const { home, open, process } = await setup({ version: "1.6.5" });
+    await (await open({ mcpServers: [{ type: "http", name: "host", url: "http://127.0.0.1:1/a" }], eagerMcpServers: ["host"] })).close();
+    write(join(home, ".gemini", "antigravity-cli", "mcp", "host", "side_only.json"), "takes nothing");
+    expect(await process.isCurrent()).toBe(true);
+    await process.close();
+  });
+
   it("changes when agy itself was updated", async () => {
     const agy = fakeAgy();
     const executablePath = join(folder("bin"), process.platform === "win32" ? "agy.exe" : "agy");

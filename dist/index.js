@@ -2816,6 +2816,10 @@ function olderThan(version2, minimum) {
   }
   return false;
 }
+function agyAtLeast(agent, minimum) {
+  const parsed = parseVersion(agent.version);
+  return parsed !== void 0 && !olderThan(parsed, minimum);
+}
 async function startAgyAcp(options) {
   const launch = agyAcpLaunch(options);
   const { client, whenExited } = startJsonRpcProcess({
@@ -3093,6 +3097,13 @@ var TOOL_NAMES = {
   read_url_content: "WebFetch"
 };
 var FILE_TOOLS = /* @__PURE__ */ new Set(["Read", "Write", "Edit", "NotebookEdit"]);
+function withDirectToolName(call, servers) {
+  const joined = call.name ?? "";
+  const [server, another] = servers.filter((each) => joined.startsWith(`mcp_${each}_`));
+  if (server === void 0 || another !== void 0) return call;
+  const name = mcpToolName(server, joined.slice(`mcp_${server}_`.length));
+  return name ? { ...call, name } : call;
+}
 function agyToolName(call) {
   if (isAgySubagentCall(call)) return "Agent";
   const name = call.name ?? "";
@@ -3121,6 +3132,11 @@ function summarize(call, name) {
 }
 function agyToolUse(call) {
   const name = agyToolName(call);
+  if (call.name?.startsWith("mcp__")) {
+    const { toolSummary, ...args } = input(call) ?? {};
+    const said = normalizeSummary(toolSummary);
+    return { callId: call.toolCallId, name, ...said ? { summary: said } : {}, input: args };
+  }
   const summary = summarize(call, name);
   const values = input(call);
   if (values && name === "update_steps" && call.meta?.is_mcp_tool_call !== true) {
@@ -3499,6 +3515,7 @@ async function startAgyProcess(options) {
 // src/agy-session.ts
 var AGY_INTERRUPT_GRACE_MS = 15e3;
 var OPEN_TIMEOUT_MS = 6e4;
+var EAGER_SERVERS_FROM = [1, 5, 26];
 var CLOSE_TIMEOUT_MS = 2e3;
 var COMMANDS_WAIT_MS = 5e3;
 var ISOLATED_MAX_OUTPUT_CHARS = 128e3;
@@ -3683,6 +3700,7 @@ async function openSession(context) {
   const sentValues = /* @__PURE__ */ new Map();
   const availableCommands = /* @__PURE__ */ new Set();
   const commandsAnnounced = createDeferred();
+  const servers = (options.mcpServers ?? []).map((server) => server.name);
   const toolCalls = /* @__PURE__ */ new Map();
   const agents = /* @__PURE__ */ new Map();
   let launchedSubagent = false;
@@ -4502,11 +4520,15 @@ ${prompt}` : prompt
     return continuation;
   };
   const isOutput = (kind) => kind === "agent_message_chunk" || kind === "agent_thought_chunk" || kind === "tool_call" || kind === "tool_call_update" || kind === "plan";
+  const mergeCall = (existing, update) => {
+    const merged = mergeAgyToolCall(existing, update);
+    return merged && withDirectToolName(merged, servers);
+  };
   const handleToolUpdate = (target, update) => {
     const id = typeof update.toolCallId === "string" ? update.toolCallId : void 0;
     if (!id) return;
     const existing = toolCalls.get(id);
-    const merged = mergeAgyToolCall(existing, update);
+    const merged = mergeCall(existing, update);
     if (!merged) return;
     toolCalls.set(id, merged);
     if (isAgySubagentCall(merged)) launchedSubagent = true;
@@ -4730,7 +4752,7 @@ ${prompt}` : prompt
     const choices = permissionOptions(params.options);
     const update = isRecord(params.toolCall) ? params.toolCall : {};
     const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : "";
-    const merged = mergeAgyToolCall(toolCalls.get(toolCallId), update);
+    const merged = mergeCall(toolCalls.get(toolCallId), update);
     if (merged) toolCalls.set(toolCallId, merged);
     const kind = toolCallId.startsWith("interaction_") ? "question" : "approval";
     if (kind === "approval" && options.dangerouslySkipPermissions) {
@@ -4822,8 +4844,16 @@ ${prompt}` : prompt
       }
     }
   };
-  const meta = options.appendSystemPrompt && appendViaMeta ? { _meta: { antigravity: { systemPrompt: { append: options.appendSystemPrompt } } } } : {};
-  const openParams = { cwd, mcpServers: acpMcpServers(options.mcpServers ?? []), ...meta };
+  const eagerServers = agyAtLeast(agent, EAGER_SERVERS_FROM) ? servers.filter((name) => options.eagerMcpServers?.includes(name)) : [];
+  const antigravity = {
+    ...options.appendSystemPrompt && appendViaMeta ? { systemPrompt: { append: options.appendSystemPrompt } } : {},
+    ...eagerServers.length > 0 ? { eagerMcpServers: eagerServers } : {}
+  };
+  const openParams = {
+    cwd,
+    mcpServers: acpMcpServers(options.mcpServers ?? []),
+    ...Object.keys(antigravity).length > 0 ? { _meta: { antigravity } } : {}
+  };
   if (options.resumeSessionId && !hasCapability(agent.capabilities, "sessionCapabilities", "resume")) {
     throw new AgyTurnError("This agy cannot resume sessions", { kind: "unsupported", code: "resume_unsupported" });
   }
@@ -4848,7 +4878,7 @@ ${prompt}` : prompt
     }
   }
   context.onOpened(sessionId);
-  await lease?.opened((options.mcpServers ?? []).map((server) => server.name));
+  await lease?.opened(servers.filter((name) => !eagerServers.includes(name)));
   if (options.signal?.aborted) throw new AbortError();
   applyModes(openedRecord.modes);
   applyConfig(openedRecord.configOptions);

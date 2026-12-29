@@ -1078,6 +1078,8 @@ interface CreateAgySessionOptions extends AgyProcessLaunch {
     mode?: AgyMode;
     appendSystemPrompt?: string;
     mcpServers?: AgyMcpServer[];
+    /** Names of `mcpServers` whose tools the model is given with every prompt. Otherwise it reads a file on each tool before it first calls it, which costs it a step, and which another agy process may have replaced. In exchange the descriptions take up context. agy before 1.5.26 gives every server's tools directly. */
+    eagerMcpServers?: readonly string[];
     /** A one-off metadata run: a fresh temp cwd, no tools, nothing left behind. */
     isolated?: boolean;
     /** A throwaway session in `cwd`, tools and all, whose conversation, brain

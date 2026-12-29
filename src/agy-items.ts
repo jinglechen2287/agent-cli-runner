@@ -104,6 +104,15 @@ const TOOL_NAMES: Readonly<Record<string, string>> = {
 
 const FILE_TOOLS = new Set(["Read", "Write", "Edit", "NotebookEdit"]);
 
+/** `call` under the name every MCP tool has here, when it calls a tool of one of `servers` that agy gave its model directly. agy joins the server's name and the tool's with an underscore, so only the servers' names tell where one ends. A call that could be two servers' keeps agy's name. */
+export function withDirectToolName(call: AgyToolCall, servers: readonly string[]): AgyToolCall {
+  const joined = call.name ?? "";
+  const [server, another] = servers.filter((each) => joined.startsWith(`mcp_${each}_`));
+  if (server === undefined || another !== undefined) return call;
+  const name = mcpToolName(server, joined.slice(`mcp_${server}_`.length));
+  return name ? { ...call, name } : call;
+}
+
 /** The provider-normalized name of an agy tool; unknown tools keep agy's. */
 export function agyToolName(call: AgyToolCall): string {
   if (isAgySubagentCall(call)) return "Agent";
@@ -137,6 +146,12 @@ function summarize(call: AgyToolCall, name: string): string | undefined {
 /** The tool use one agy tool call reports. */
 export function agyToolUse(call: AgyToolCall): ToolUseInfo {
   const name = agyToolName(call);
+  if (call.name?.startsWith("mcp__")) {
+    // A direct call. agy adds its own word on it to the arguments, and leaves it out of what the tool gets.
+    const { toolSummary, ...args } = input(call) ?? {};
+    const said = normalizeSummary(toolSummary);
+    return { callId: call.toolCallId, name, ...(said ? { summary: said } : {}), input: args };
+  }
   const summary = summarize(call, name);
   const values = input(call);
   if (values && name === "update_steps" && call.meta?.is_mcp_tool_call !== true) {

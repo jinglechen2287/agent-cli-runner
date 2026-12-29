@@ -46,7 +46,7 @@ export interface AgyProcess {
 export interface AgyProcessLease {
   started: StartedAgyAcp;
   launch: AgyProcessLaunch;
-  /** The session has opened with these MCP servers, by name. */
+  /** The session has opened with these MCP servers, by name, whose tools the model reads of in files. */
   opened(servers: readonly string[]): Promise<void>;
   /** The session has closed and left nothing running, so the process can take another. */
   release(sessionId: string): Promise<void>;

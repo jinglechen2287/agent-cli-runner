@@ -27,7 +27,7 @@ import {
   type AcpPermissionCallback,
   type AcpPermissionRequest,
 } from "./acp-permission.js";
-import { agyRequestError, closeOnAbort, requestAgyFork, startAgyAcp, type AgyAgentInfo } from "./agy-client.js";
+import { agyAtLeast, agyRequestError, closeOnAbort, requestAgyFork, startAgyAcp, type AgyAgentInfo } from "./agy-client.js";
 import { listAgyChildIds, readAgyChildren, type AgyChildState } from "./agy-children.js";
 import {
   agyFinalUsage,
@@ -43,6 +43,7 @@ import {
   mergeAgyToolCall,
   permissionOptions,
   toolOutlivesPrompt,
+  withDirectToolName,
   type AgyPermissionOption,
   type AgyToolCall,
 } from "./agy-items.js";
@@ -84,6 +85,8 @@ import type { TokenUsage } from "./usage.js";
  * stopped (T3 Code's wait). */
 export const AGY_INTERRUPT_GRACE_MS = 15_000;
 const OPEN_TIMEOUT_MS = 60_000;
+/** The first agy whose model reads a file on an MCP tool before it calls it, unless told otherwise. */
+const EAGER_SERVERS_FROM = [1, 5, 26] as const;
 const CLOSE_TIMEOUT_MS = 2_000;
 /** How long /compact waits for agy to announce its commands, which agy does
  * a moment after it opens or resumes a session (about 0.2 s in agy 1.5.23). */
@@ -147,6 +150,8 @@ export interface CreateAgySessionOptions extends AgyProcessLaunch {
   mode?: AgyMode;
   appendSystemPrompt?: string;
   mcpServers?: AgyMcpServer[];
+  /** Names of `mcpServers` whose tools the model is given with every prompt. Otherwise it reads a file on each tool before it first calls it, which costs it a step, and which another agy process may have replaced. In exchange the descriptions take up context. agy before 1.5.26 gives every server's tools directly. */
+  eagerMcpServers?: readonly string[];
   /** A one-off metadata run: a fresh temp cwd, no tools, nothing left behind. */
   isolated?: boolean;
   /** A throwaway session in `cwd`, tools and all, whose conversation, brain
@@ -508,6 +513,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   const availableCommands = new Set<string>();
   /** Settles when agy first announces its commands. */
   const commandsAnnounced = createDeferred<void>();
+  const servers = (options.mcpServers ?? []).map((server) => server.name);
   const toolCalls = new Map<string, AgyToolCall>();
   const agents = new Map<string, AgentEntry>();
   /** In a turn or between them. */
@@ -1503,11 +1509,16 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     kind === "agent_message_chunk" || kind === "agent_thought_chunk" || kind === "tool_call"
     || kind === "tool_call_update" || kind === "plan";
 
+  const mergeCall = (existing: AgyToolCall | undefined, update: Record<string, unknown>): AgyToolCall | undefined => {
+    const merged = mergeAgyToolCall(existing, update);
+    return merged && withDirectToolName(merged, servers);
+  };
+
   const handleToolUpdate = (target: Run | undefined, update: Record<string, unknown>): void => {
     const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
     if (!id) return;
     const existing = toolCalls.get(id);
-    const merged = mergeAgyToolCall(existing, update);
+    const merged = mergeCall(existing, update);
     if (!merged) return;
     toolCalls.set(id, merged);
     if (isAgySubagentCall(merged)) launchedSubagent = true;
@@ -1760,7 +1771,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     const choices: AgyPermissionOption[] = permissionOptions(params.options);
     const update = isRecord(params.toolCall) ? params.toolCall : {};
     const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : "";
-    const merged = mergeAgyToolCall(toolCalls.get(toolCallId), update);
+    const merged = mergeCall(toolCalls.get(toolCallId), update);
     if (merged) toolCalls.set(toolCallId, merged);
     const kind: AgyPermissionRequest["kind"] = toolCallId.startsWith("interaction_") ? "question" : "approval";
 
@@ -1868,10 +1879,16 @@ async function openSession(context: OpenContext): Promise<AgySession> {
 
   // --- open --------------------------------------------------------------
 
-  const meta = options.appendSystemPrompt && appendViaMeta
-    ? { _meta: { antigravity: { systemPrompt: { append: options.appendSystemPrompt } } } }
-    : {};
-  const openParams = { cwd, mcpServers: acpMcpServers(options.mcpServers ?? []), ...meta };
+  const eagerServers = agyAtLeast(agent, EAGER_SERVERS_FROM) ? servers.filter((name) => options.eagerMcpServers?.includes(name)) : [];
+  const antigravity = {
+    ...(options.appendSystemPrompt && appendViaMeta ? { systemPrompt: { append: options.appendSystemPrompt } } : {}),
+    ...(eagerServers.length > 0 ? { eagerMcpServers: eagerServers } : {}),
+  };
+  const openParams = {
+    cwd,
+    mcpServers: acpMcpServers(options.mcpServers ?? []),
+    ...(Object.keys(antigravity).length > 0 ? { _meta: { antigravity } } : {}),
+  };
   if (options.resumeSessionId && !hasCapability(agent.capabilities, "sessionCapabilities", "resume")) {
     throw new AgyTurnError("This agy cannot resume sessions", { kind: "unsupported", code: "resume_unsupported" });
   }
@@ -1898,7 +1915,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
   }
   context.onOpened(sessionId);
-  await lease?.opened((options.mcpServers ?? []).map((server) => server.name));
+  await lease?.opened(servers.filter((name) => !eagerServers.includes(name)));
   if (options.signal?.aborted) throw new AbortError();
   applyModes(openedRecord.modes);
   applyConfig(openedRecord.configOptions);

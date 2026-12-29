@@ -138,6 +138,49 @@ describe("opening an agy session", () => {
     expect(agy.child.kill).toHaveBeenCalled();
   });
 
+  it("asks agy to give the model a server's tools directly, as it opens, resumes or forks, from the version that would hold them back", async () => {
+    const mcpServers = [{ type: "http" as const, name: "host_app", url: "http://127.0.0.1:1/a" }, { type: "http" as const, name: "other", url: "http://127.0.0.1:1/b" }];
+    const sent = async (version: string, options: Partial<CreateAgySessionOptions>) => {
+      const agy = setup({ version });
+      await (await open(agy, { mcpServers, ...options })).close();
+      return agy.requests.find((message) => /^session\/(new|resume|fork)$/.test(message.method ?? ""))?.params?._meta;
+    };
+    const eagerMcpServers = ["host_app", "not one of them"];
+    for (const how of [{}, { resumeSessionId: SESSION }, { forkSessionId: SESSION }]) {
+      expect(await sent("1.5.26", { eagerMcpServers, ...how })).toEqual({ antigravity: { eagerMcpServers: ["host_app"] } });
+    }
+    expect(await sent("1.6.5", { eagerMcpServers, appendSystemPrompt: "Be brief." })).toEqual({ antigravity: { systemPrompt: { append: "Be brief." }, eagerMcpServers: ["host_app"] } });
+    expect(await sent("1.6.5", {})).toBeUndefined();
+    // It always gives them directly.
+    expect(await sent("1.5.25", { eagerMcpServers })).toBeUndefined();
+  });
+
+  it("reports a direct call as any other of the server's tools, with agy's word on it as its summary", async () => {
+    const setupCall = () => setup({
+      version: "1.6.5",
+      onPrompt: (message, fake) => {
+        const tool = { toolCallId: "t1", name: "mcp_host_app_open_door", kind: "other", title: "Run mcp_host_app_open_door", rawInput: { door: "attic", toolSummary: "Open attic door" } };
+        fake.update({ sessionUpdate: "tool_call", ...tool, status: "in_progress" });
+        fake.update({ sessionUpdate: "tool_call_update", ...tool, status: "completed", rawOutput: "opened" });
+        answer("done")(message, fake);
+      },
+    });
+    const used = async (servers: string[]) => {
+      const mcpServers = servers.map((name) => ({ type: "http" as const, name, url: `http://127.0.0.1:1/${name}` }));
+      const session = await open(setupCall(), { mcpServers, eagerMcpServers: ["host"] });
+      const uses: unknown[] = [];
+      const results: unknown[] = [];
+      await session.runTurn({ prompt: "go", onToolUse: (use) => uses.push(use), onToolResult: (result) => results.push(result) });
+      expect(results).toMatchObject([{ callId: "t1" }]);
+      await session.close();
+      return uses;
+    };
+    expect(await used(["host_app"])).toEqual([{ callId: "t1", name: "mcp__host_app__open_door", summary: "Open attic door", input: { door: "attic" } }]);
+    expect(await used(["host"])).toMatchObject([{ name: "mcp__host__app_open_door" }]);
+    // It could be either's, and a host may allow one server what it doesn't the other.
+    expect(await used(["host", "host_app"])).toMatchObject([{ name: "mcp_host_app_open_door" }]);
+  });
+
   it("sends the appended system prompt in _meta when agy offers it, and in the prompt otherwise", async () => {
     const withMeta = setup({ onPrompt: answer("ok") });
     const a = await open(withMeta, { appendSystemPrompt: "Be brief." });

@@ -197,6 +197,12 @@ function olderThan(version: [number, number, number], minimum: readonly [number,
   return false;
 }
 
+/** False when agy didn't say its version. */
+export function agyAtLeast(agent: AgyAgentInfo, minimum: readonly [number, number, number]): boolean {
+  const parsed = parseVersion(agent.version);
+  return parsed !== undefined && !olderThan(parsed, minimum);
+}
+
 /** Spawn `agy acp`, initialize it and sign in. Any failure closes the process. */
 export async function startAgyAcp(options: StartAgyAcpOptions): Promise<StartedAgyAcp> {
   const launch = agyAcpLaunch(options);
