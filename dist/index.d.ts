@@ -1012,6 +1012,35 @@ interface AgyStepReader {
     lastStepAfter(dbPath: string, index: number): AgyLastStep | undefined;
 }
 
+/** What the process is started with, and every session opened on it runs with. */
+interface AgyProcessLaunch {
+    executablePath?: string;
+    env?: NodeJS.ProcessEnv;
+    spawnFn?: SpawnFn;
+    geminiDir?: string;
+    appDataDir?: string;
+    authMethod?: string;
+    /** Answer every approval agy asks for with "allow once", and start agy
+     * with `--dangerously-skip-permissions`, since a subagent's approvals never
+     * reach the host and would otherwise hold its turn forever. */
+    dangerouslySkipPermissions?: boolean;
+}
+interface AgyProcessOptions extends AgyProcessLaunch {
+    cwd: string;
+    /** Gives up on starting. */
+    signal?: AbortSignal;
+}
+interface AgyProcess {
+    /** It takes no more sessions. A session ends it when it can't be sure that nothing of its own still runs there. */
+    readonly closed: boolean;
+    /** Whether a session opened on it now would be like one on a new process. Not while a session is open, nor once a file agy reads as it starts has changed, agy was updated, something else wrote to a conversation after its session closed, which agy answers from its own older copy of, or another agy replaced the descriptions its model reads of the tools of an MCP server a session brought. Sign-ins aren't looked at: a host that lets its user change accounts checks that itself. */
+    isCurrent(): Promise<boolean>;
+    onClose(handler: (error: Error) => void): () => void;
+    close(): Promise<void>;
+}
+/** Start `agy acp` and sign in, for `createAgySession({ process })` to open sessions on. */
+declare function startAgyProcess(options: AgyProcessOptions): Promise<AgyProcess>;
+
 /** How long a cancelled prompt may take to answer before the process is
  * stopped (T3 Code's wait). */
 declare const AGY_INTERRUPT_GRACE_MS = 15000;
@@ -1033,16 +1062,12 @@ interface AgyContinuationHandlers extends AgentCallbacks {
         error?: Error;
     }) => void;
 }
-interface CreateAgySessionOptions {
+interface CreateAgySessionOptions extends AgyProcessLaunch {
     cwd: string;
-    executablePath?: string;
-    env?: NodeJS.ProcessEnv;
-    spawnFn?: SpawnFn;
+    /** Open the session on this process, whose own launch options then count, not the ones given here. Closing the session leaves the process open for the next, unless the session can't be sure that nothing of its own still runs there. A session that fails to open ends it. Not for a session whose files go as it closes: isolated, ephemeral or a fork. */
+    process?: AgyProcess;
     /** Gives up on opening the session. */
     signal?: AbortSignal;
-    geminiDir?: string;
-    appDataDir?: string;
-    authMethod?: string;
     resumeSessionId?: string;
     /** Open a throwaway copy of this saved session, which sees its history and writes nothing back; the copy's own files are deleted when it closes. The source may have a turn running, in this process or another. Not read-only: the copy has the tools and permissions given here. Needs agy 1.5.23. A subagent the copy launches leaves its files behind, since the copy's records may name the source's subagents too. */
     forkSessionId?: string;
@@ -1053,10 +1078,6 @@ interface CreateAgySessionOptions {
     mode?: AgyMode;
     appendSystemPrompt?: string;
     mcpServers?: AgyMcpServer[];
-    /** Answer every approval agy asks for with "allow once", and start agy
-     * with `--dangerously-skip-permissions`, since a subagent's approvals never
-     * reach the host and would otherwise hold its turn forever. */
-    dangerouslySkipPermissions?: boolean;
     /** A one-off metadata run: a fresh temp cwd, no tools, nothing left behind. */
     isolated?: boolean;
     /** A throwaway session in `cwd`, tools and all, whose conversation, brain
@@ -1130,7 +1151,7 @@ interface AgySession {
     onClose(handler: (error: Error) => void): () => void;
     close(): Promise<void>;
 }
-declare function createAgySession(options: CreateAgySessionOptions): Promise<AgySession>;
+declare function createAgySession(given: CreateAgySessionOptions): Promise<AgySession>;
 
 type RunAgyOptions = CommonRunOptions & Omit<CreateAgySessionOptions, "cwd" | "executablePath" | "env" | "spawnFn" | "signal" | "onContinuation"> & Pick<AgyTurnOptions, "imagePaths" | "onPermissionRequest">;
 /** One agy turn: open a session (or resume one), run the prompt, close it. */
@@ -1802,4 +1823,4 @@ type HermesInstall = {
     kind: "unknown";
 };
 
-export { AGY_INTERRUPT_GRACE_MS, AGY_STRIPPED_ENV_VARS, AbortError, type AcpPermissionAnswer, type AcpPermissionCallback, type AcpPermissionRequest, type AgentCallbacks, type AgentProvider, AgyAuthError, type AgyCompactOptions, type AgyContinuationHandlers, type AgyInstall, type AgyLastStep, type AgyMcpServer, type AgyMode, type AgyPermissionAnswer, type AgyPermissionCallback, type AgyPermissionRequest, type AgySession, type AgySessionFolder, type AgyStepReader, AgyTurnError, type AgyTurnErrorOptions, type AgyTurnOptions, type BackgroundAgentInfo, type BackgroundAgentProgress, type BackgroundAgentStatus, CLAUDE_ABSORBED_FOLLOW_UP_GRACE_MS, CLAUDE_CONTEXT_WINDOWS, CLAUDE_FOLLOW_UP_GRACE_MS, CLAUDE_INTERRUPT_GRACE_MS, CLAUDE_STRIPPED_ENV_VARS, CODEX_FORK_CONFIG, CODEX_STRIPPED_ENV_VARS, type ClaudeChannel, type ClaudeCliCapabilities, type ClaudeContextUsage, type ClaudeHooks, type ClaudeInstall, type ClaudePermissionMode, type ClaudeQuery, type ClaudeQueryFn, type ClaudeSession, type ClaudeSessionCompactOptions, type ClaudeSessionState, type ClaudeSessionSteerOptions, type ClaudeSessionTurnOptions, type ClaudeTurnOutcome, type ClaudeTurnTranslator, type ClaudeTurnTranslatorOptions, type CodexAppServerClient, type CodexAppServerCompactOptions, type CodexAppServerSession, type CodexAppServerSteerOptions, type CodexAppServerTurnOptions, type CodexConfigOverrides, type CodexInstall, type CodexJsonValue, type CodexModelDescriptor, type CodexSandboxPolicy, type CodexServerRequest, type CodexServerRequestHandler, CodexTurnError, type CommonRunOptions, type CompactionFailureInfo, type CompactionInfo, type CompactionStartInfo, type CreateAgySessionOptions, type CreateClaudeSessionOptions, type CreateCodexAppServerClientOptions, type CreateCodexAppServerSessionOptions, type CreateHermesSessionOptions, type CreateOpencodeSessionOptions, type ForkAgySessionOptions, type ForkCodexThreadOptions, type GrokOptions, type GrokSession, type GrokTurn, HERMES_INTERRUPT_GRACE_MS, HERMES_MIN_VERSION, HERMES_REPLY_QUIET_MS, HERMES_STRIPPED_ENV_VARS, type HermesCompactOptions, type HermesContinuationHandlers, type HermesExec, type HermesInstall, type HermesMcpServer, type HermesMode, type HermesModelDescriptor, type HermesPermissionCallback, type HermesSession, type HermesSessionToolOptions, HermesTurnError, type HermesTurnErrorOptions, type HermesTurnOptions, KNOWN_CONTEXT_WINDOWS, type ListHermesModelsOptions, type McpElicitationRequest, type McpElicitationResponse, type McpServerStatusInfo, MissingCliError, type ModelCatalog, type ModelCatalogConfig, type ModelCatalogDeps, type ModelCatalogProvider, type ModelCatalogService, type ModelEffortOption, type ModelOption, type ModelSelection, type ModelSelectionInput, type ModelServiceTierOption, OPENCODE_INTERRUPT_GRACE_MS, OPENCODE_REPLY_QUIET_MS, OPENCODE_STRIPPED_ENV_VARS, OPENCODE_SUBAGENT_HOLD_MS, type OpencodeCompactOptions, type OpencodeInstall, type OpencodeMcpServer, type OpencodeModelDescriptor, type OpencodePermissionCallback, type OpencodePermissionMode, type OpencodeSession, type OpencodeSessionToolOptions, OpencodeTurnError, type OpencodeTurnErrorOptions, type OpencodeTurnOptions, PROVIDER_CAPABILITIES, type ProviderCapabilities, ProviderTurnError, type ProviderTurnErrorKind, type ProviderTurnErrorOptions, type ProviderUpdateApplyReason, type ProviderUpdateApplyResult, type ProviderUpdateCommandOptions, type ProviderUpdateCommandResult, type ProviderUpdateFetchOptions, type ProviderUpdateProvider, type ProviderUpdateReason, type ProviderUpdateService, type ProviderUpdateServiceConfig, type ProviderUpdateServiceDeps, type ProviderUpdateState, type ProviderUpdateStatus, type RunAgyOptions, type RunClaudeOptions, type RunCodexOptions, type RunHermesOptions, type RunOpencodeOptions, type RunResult, type SpawnFn, SteerRejectedError, TimeoutError, type TokenUsage, type ToolPlanItem, type ToolResultInfo, type ToolUseInfo, UnsupportedServerRequestError, checkGrokLogin, collectCodexModels, contextWindowForModel, createAgySession, createClaudeSession, createClaudeSessionState, createClaudeTurnTranslator, createCodexAppServerClient, createCodexAppServerSession, createGrokSession, createHermesSession, createModelCatalogService, createOpencodeSession, createProviderUpdateService, deleteAgySession, deleteClaudeSession, deleteHermesSession, deleteOpencodeSession, forkAgySession, forkClaudeSession, forkCodexThread, forkHermesSession, forkOpencodeSession, listGrokModels, listHermesModels, parseClaudeCliHelp, runAgy, runClaude, runCodex, runGrok, runHermes, runOpencode };
+export { AGY_INTERRUPT_GRACE_MS, AGY_STRIPPED_ENV_VARS, AbortError, type AcpPermissionAnswer, type AcpPermissionCallback, type AcpPermissionRequest, type AgentCallbacks, type AgentProvider, AgyAuthError, type AgyCompactOptions, type AgyContinuationHandlers, type AgyInstall, type AgyLastStep, type AgyMcpServer, type AgyMode, type AgyPermissionAnswer, type AgyPermissionCallback, type AgyPermissionRequest, type AgyProcess, type AgyProcessLaunch, type AgyProcessOptions, type AgySession, type AgySessionFolder, type AgyStepReader, AgyTurnError, type AgyTurnErrorOptions, type AgyTurnOptions, type BackgroundAgentInfo, type BackgroundAgentProgress, type BackgroundAgentStatus, CLAUDE_ABSORBED_FOLLOW_UP_GRACE_MS, CLAUDE_CONTEXT_WINDOWS, CLAUDE_FOLLOW_UP_GRACE_MS, CLAUDE_INTERRUPT_GRACE_MS, CLAUDE_STRIPPED_ENV_VARS, CODEX_FORK_CONFIG, CODEX_STRIPPED_ENV_VARS, type ClaudeChannel, type ClaudeCliCapabilities, type ClaudeContextUsage, type ClaudeHooks, type ClaudeInstall, type ClaudePermissionMode, type ClaudeQuery, type ClaudeQueryFn, type ClaudeSession, type ClaudeSessionCompactOptions, type ClaudeSessionState, type ClaudeSessionSteerOptions, type ClaudeSessionTurnOptions, type ClaudeTurnOutcome, type ClaudeTurnTranslator, type ClaudeTurnTranslatorOptions, type CodexAppServerClient, type CodexAppServerCompactOptions, type CodexAppServerSession, type CodexAppServerSteerOptions, type CodexAppServerTurnOptions, type CodexConfigOverrides, type CodexInstall, type CodexJsonValue, type CodexModelDescriptor, type CodexSandboxPolicy, type CodexServerRequest, type CodexServerRequestHandler, CodexTurnError, type CommonRunOptions, type CompactionFailureInfo, type CompactionInfo, type CompactionStartInfo, type CreateAgySessionOptions, type CreateClaudeSessionOptions, type CreateCodexAppServerClientOptions, type CreateCodexAppServerSessionOptions, type CreateHermesSessionOptions, type CreateOpencodeSessionOptions, type ForkAgySessionOptions, type ForkCodexThreadOptions, type GrokOptions, type GrokSession, type GrokTurn, HERMES_INTERRUPT_GRACE_MS, HERMES_MIN_VERSION, HERMES_REPLY_QUIET_MS, HERMES_STRIPPED_ENV_VARS, type HermesCompactOptions, type HermesContinuationHandlers, type HermesExec, type HermesInstall, type HermesMcpServer, type HermesMode, type HermesModelDescriptor, type HermesPermissionCallback, type HermesSession, type HermesSessionToolOptions, HermesTurnError, type HermesTurnErrorOptions, type HermesTurnOptions, KNOWN_CONTEXT_WINDOWS, type ListHermesModelsOptions, type McpElicitationRequest, type McpElicitationResponse, type McpServerStatusInfo, MissingCliError, type ModelCatalog, type ModelCatalogConfig, type ModelCatalogDeps, type ModelCatalogProvider, type ModelCatalogService, type ModelEffortOption, type ModelOption, type ModelSelection, type ModelSelectionInput, type ModelServiceTierOption, OPENCODE_INTERRUPT_GRACE_MS, OPENCODE_REPLY_QUIET_MS, OPENCODE_STRIPPED_ENV_VARS, OPENCODE_SUBAGENT_HOLD_MS, type OpencodeCompactOptions, type OpencodeInstall, type OpencodeMcpServer, type OpencodeModelDescriptor, type OpencodePermissionCallback, type OpencodePermissionMode, type OpencodeSession, type OpencodeSessionToolOptions, OpencodeTurnError, type OpencodeTurnErrorOptions, type OpencodeTurnOptions, PROVIDER_CAPABILITIES, type ProviderCapabilities, ProviderTurnError, type ProviderTurnErrorKind, type ProviderTurnErrorOptions, type ProviderUpdateApplyReason, type ProviderUpdateApplyResult, type ProviderUpdateCommandOptions, type ProviderUpdateCommandResult, type ProviderUpdateFetchOptions, type ProviderUpdateProvider, type ProviderUpdateReason, type ProviderUpdateService, type ProviderUpdateServiceConfig, type ProviderUpdateServiceDeps, type ProviderUpdateState, type ProviderUpdateStatus, type RunAgyOptions, type RunClaudeOptions, type RunCodexOptions, type RunHermesOptions, type RunOpencodeOptions, type RunResult, type SpawnFn, SteerRejectedError, TimeoutError, type TokenUsage, type ToolPlanItem, type ToolResultInfo, type ToolUseInfo, UnsupportedServerRequestError, checkGrokLogin, collectCodexModels, contextWindowForModel, createAgySession, createClaudeSession, createClaudeSessionState, createClaudeTurnTranslator, createCodexAppServerClient, createCodexAppServerSession, createGrokSession, createHermesSession, createModelCatalogService, createOpencodeSession, createProviderUpdateService, deleteAgySession, deleteClaudeSession, deleteHermesSession, deleteOpencodeSession, forkAgySession, forkClaudeSession, forkCodexThread, forkHermesSession, forkOpencodeSession, listGrokModels, listHermesModels, parseClaudeCliHelp, runAgy, runClaude, runCodex, runGrok, runHermes, runOpencode, startAgyProcess };

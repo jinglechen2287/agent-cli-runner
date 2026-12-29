@@ -59,6 +59,7 @@ import {
   type AgyTurnOutcome,
 } from "./agy-outcome.js";
 import { agyDataRoot, isAgyId, literalPath } from "./agy-paths.js";
+import { leaseAgyProcess, withoutLaunch, type AgyProcess, type AgyProcessLaunch, type AgyProcessLease } from "./agy-process.js";
 import {
   AbortError,
   AgyTurnError,
@@ -130,16 +131,12 @@ export interface AgyContinuationHandlers extends AgentCallbacks {
   onEnd?: (outcome: { result?: RunResult; error?: Error }) => void;
 }
 
-export interface CreateAgySessionOptions {
+export interface CreateAgySessionOptions extends AgyProcessLaunch {
   cwd: string;
-  executablePath?: string;
-  env?: NodeJS.ProcessEnv;
-  spawnFn?: SpawnFn;
+  /** Open the session on this process, whose own launch options then count, not the ones given here. Closing the session leaves the process open for the next, unless the session can't be sure that nothing of its own still runs there. A session that fails to open ends it. Not for a session whose files go as it closes: isolated, ephemeral or a fork. */
+  process?: AgyProcess;
   /** Gives up on opening the session. */
   signal?: AbortSignal;
-  geminiDir?: string;
-  appDataDir?: string;
-  authMethod?: string;
   resumeSessionId?: string;
   /** Open a throwaway copy of this saved session, which sees its history and writes nothing back; the copy's own files are deleted when it closes. The source may have a turn running, in this process or another. Not read-only: the copy has the tools and permissions given here. Needs agy 1.5.23. A subagent the copy launches leaves its files behind, since the copy's records may name the source's subagents too. */
   forkSessionId?: string;
@@ -150,10 +147,6 @@ export interface CreateAgySessionOptions {
   mode?: AgyMode;
   appendSystemPrompt?: string;
   mcpServers?: AgyMcpServer[];
-  /** Answer every approval agy asks for with "allow once", and start agy
-   * with `--dangerously-skip-permissions`, since a subagent's approvals never
-   * reach the host and would otherwise hold its turn forever. */
-  dangerouslySkipPermissions?: boolean;
   /** A one-off metadata run: a fresh temp cwd, no tools, nothing left behind. */
   isolated?: boolean;
   /** A throwaway session in `cwd`, tools and all, whose conversation, brain
@@ -373,7 +366,8 @@ interface AgentEntry {
   endedFollowUpAt?: number | undefined;
 }
 
-export async function createAgySession(options: CreateAgySessionOptions): Promise<AgySession> {
+/** Refuses options that don't go together. */
+function checkOptions(options: CreateAgySessionOptions): void {
   if (options.commandHoldMs !== undefined && !(Number.isFinite(options.commandHoldMs) && options.commandHoldMs > 0)) {
     throw new Error("commandHoldMs must be a positive number of milliseconds");
   }
@@ -395,6 +389,15 @@ export async function createAgySession(options: CreateAgySessionOptions): Promis
     if (options.mode !== undefined) throw new Error("isolated agy runs cannot set a mode");
     if (options.dangerouslySkipPermissions) throw new Error("isolated agy runs cannot skip permissions");
   }
+  if (options.process && (options.isolated || options.ephemeral || options.forkSessionId)) {
+    throw new Error("an agy session that keeps no files needs a process of its own");
+  }
+}
+
+export async function createAgySession(given: CreateAgySessionOptions): Promise<AgySession> {
+  checkOptions(given);
+  const lease = given.process ? leaseAgyProcess(given.process, given.cwd) : undefined;
+  const options = lease ? { ...withoutLaunch(given), ...lease.launch } : given;
   const cwd = options.isolated ? await mkdtemp(join(tmpdir(), "agent-cli-runner-agy-")) : options.cwd;
   const removeTempCwd = async () => {
     if (options.isolated) await rm(cwd, { recursive: true, force: true }).catch(() => {});
@@ -404,7 +407,7 @@ export async function createAgySession(options: CreateAgySessionOptions): Promis
 
   let started: Awaited<ReturnType<typeof startAgyAcp>>;
   try {
-    started = await startAgyAcp({
+    started = lease?.started ?? await startAgyAcp({
       cwd,
       env,
       ...(options.executablePath ? { executablePath: options.executablePath } : {}),
@@ -427,7 +430,7 @@ export async function createAgySession(options: CreateAgySessionOptions): Promis
   try {
     if (options.signal?.aborted) throw new AbortError();
     return await openSession({
-      options, cwd, root, client, whenExited, agent, removeTempCwd,
+      options, cwd, root, client, whenExited, agent, lease, removeTempCwd,
       onOpened: (id) => { openedId = id; },
       holdFor: abort.holdFor,
     });
@@ -451,6 +454,8 @@ interface OpenContext {
   client: JsonRpcClient;
   whenExited: Promise<void>;
   agent: AgyAgentInfo;
+  /** Set when the process outlives the session. */
+  lease: AgyProcessLease | undefined;
   removeTempCwd: () => Promise<void>;
   /** agy has created the session: its files are there from here on. */
   onOpened: (sessionId: string) => void;
@@ -466,7 +471,7 @@ function appendCapability(agent: AgyAgentInfo): boolean {
 }
 
 async function openSession(context: OpenContext): Promise<AgySession> {
-  const { options, cwd, root, client, whenExited, agent } = context;
+  const { options, cwd, root, client, whenExited, agent, lease } = context;
   const isolated = options.isolated === true;
   const diagnose = (message: string): void => {
     safeCallback(() => options.onDiagnostic?.(message));
@@ -488,6 +493,14 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   let closed = false;
   let retiring = false;
   let closePromise: Promise<void> | undefined;
+  /** Why the session closed, once its listeners have been told. */
+  let closedBy: Error | undefined;
+  const closeHandlers = new Set<(error: Error) => void>();
+  const tellClosed = (error: Error): void => {
+    if (closedBy) return;
+    closedBy = error;
+    for (const handler of closeHandlers) safeCallback(() => handler(error));
+  };
   let configOptions: ConfigOption[] = [];
   let currentMode: string | undefined;
   let availableModes: string[] = [];
@@ -497,6 +510,8 @@ async function openSession(context: OpenContext): Promise<AgySession> {
   const commandsAnnounced = createDeferred<void>();
   const toolCalls = new Map<string, AgyToolCall>();
   const agents = new Map<string, AgentEntry>();
+  /** In a turn or between them. */
+  let launchedSubagent = false;
   /** Subagents that ended in a finished run: their entries are dropped, the
    * ids kept so a late update cannot start them again. */
   const endedAgents = new Set<string>();
@@ -1290,7 +1305,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       suppressReleasedTools(target);
       if (closeAfter) retiring = true;
       finish(target, { error: target.interruption ?? runAborted("agy") });
-      if (closeAfter) void close();
+      if (closeAfter) void endProcess();
     };
     try {
       flush(target);
@@ -1318,7 +1333,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
         finish(target, { error: outcome.error });
         if (outcome.error.broken || closeAfter) {
           if (closeAfter) diagnose("agy did not answer session/cancel after commandHoldMs; closing session");
-          void close();
+          void endProcess();
         }
         return;
       }
@@ -1326,7 +1341,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       await settleSuccess(target);
       if (closeAfter) {
         diagnose("agy did not answer session/cancel after commandHoldMs; closing session");
-        void close();
+        void endProcess();
       }
     } finally {
       if (target.done.settled) target.releaseFinalizing = false;
@@ -1463,7 +1478,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
 
   const closeWith = async (reason: Error): Promise<void> => {
     if (run) finish(run, { error: reason });
-    await close();
+    await endProcess();
   };
 
   // --- incoming updates --------------------------------------------------
@@ -1495,6 +1510,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     const merged = mergeAgyToolCall(existing, update);
     if (!merged) return;
     toolCalls.set(id, merged);
+    if (isAgySubagentCall(merged)) launchedSubagent = true;
     if (!target) {
       if (isTerminalToolStatus(merged.status)) toolCalls.delete(id);
       return;
@@ -1729,13 +1745,13 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
   };
 
-  client.onNotification((method, params) => {
+  const stopUpdates = client.onNotification((method, params) => {
     if (method !== "session/update" || !isRecord(params)) return;
     if (sessionId && params.sessionId !== sessionId) return;
     if (isRecord(params.update)) handleUpdate(params.update);
   });
 
-  client.onServerRequest(async (request) => {
+  const stopRequests = client.onServerRequest(async (request) => {
     if (request.method !== "session/request_permission") {
       throw new UnsupportedServerRequestError(request.method);
     }
@@ -1772,16 +1788,17 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
   });
 
-  client.onStderr((chunk) => {
+  const stopStderr = client.onStderr((chunk) => {
     const target = run;
     if (target) safeCallback(() => target.callbacks.onStderr?.(chunk));
   });
 
-  client.onClose((error) => {
+  const stopClose = client.onClose((error) => {
     const wasClosed = closed;
     closed = true;
     if (run) finish(run, { error });
     if (!wasClosed) interruptAgents();
+    tellClosed(error);
   });
 
   // --- settings ----------------------------------------------------------
@@ -1881,6 +1898,7 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
   }
   context.onOpened(sessionId);
+  await lease?.opened((options.mcpServers ?? []).map((server) => server.name));
   if (options.signal?.aborted) throw new AbortError();
   applyModes(openedRecord.modes);
   applyConfig(openedRecord.configOptions);
@@ -2060,15 +2078,28 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     }
   };
 
-  const close = (): Promise<void> => {
+  /** Whether nothing of the session is left at work once agy closes it. A command or daemon would be stopped, but agy doesn't say so. A subagent is a conversation of its own, which can go on after its report. */
+  const idle = (): boolean => !run && toolCalls.size === 0 && !launchedSubagent;
+
+  /** `keepProcess`: leave a process that outlives the session open, once agy has closed the session. */
+  const shut = (keepProcess: boolean): Promise<void> => {
     if (closePromise) return closePromise;
     const wasClosed = closed;
+    const keep = keepProcess && lease !== undefined && !closed && !retiring && idle();
     closed = true;
     if (run) finish(run, { error: new Error("agy session closed") });
     interruptAgents();
     closePromise = (async () => {
+      let answered = false;
       if (!wasClosed && hasCapability(agent.capabilities, "sessionCapabilities", "close")) {
-        await client.request("session/close", { sessionId }, CLOSE_TIMEOUT_MS).catch(() => {});
+        answered = await client.request("session/close", { sessionId }, CLOSE_TIMEOUT_MS).then(() => true, () => false);
+      }
+      // agy may have said meanwhile that something runs.
+      if (keep && answered && idle()) {
+        for (const stop of [stopUpdates, stopRequests, stopStderr, stopClose]) stop();
+        await lease.release(sessionId);
+        tellClosed(new Error("agy session closed"));
+        return;
       }
       client.close();
       await whenExited;
@@ -2077,6 +2108,11 @@ async function openSession(context: OpenContext): Promise<AgySession> {
     })();
     return closePromise;
   };
+  const close = () => shut(true);
+  /** agy can't be trusted with another session. */
+  function endProcess(): Promise<void> {
+    return shut(false);
+  }
 
   return {
     get sessionId() {
@@ -2111,7 +2147,13 @@ async function openSession(context: OpenContext): Promise<AgySession> {
       return accepted.promise;
     },
     onClose(handler) {
-      return client.onClose(handler);
+      if (closedBy) {
+        const error = closedBy;
+        safeCallback(() => handler(error));
+        return () => {};
+      }
+      closeHandlers.add(handler);
+      return () => closeHandlers.delete(handler);
     },
     close,
   };

@@ -14,9 +14,9 @@ function answerMcpElicitation(callback, request, signals) {
     if (signal.aborted) return Promise.resolve({ action: "cancel" });
     signal.addEventListener("abort", fire, { once: true });
   }
-  return new Promise((resolve10) => {
-    controller.signal.addEventListener("abort", () => resolve10({ action: "cancel" }), { once: true });
-    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve10, () => resolve10({ action: "cancel" }));
+  return new Promise((resolve11) => {
+    controller.signal.addEventListener("abort", () => resolve11({ action: "cancel" }), { once: true });
+    Promise.resolve().then(() => callback(request, { signal: controller.signal })).then(resolve11, () => resolve11({ action: "cancel" }));
   }).finally(() => {
     for (const signal of signals) signal.removeEventListener("abort", fire);
   });
@@ -39,8 +39,8 @@ function createDeferred() {
   let settled = false;
   let resolvePromise;
   let rejectPromise;
-  const promise = new Promise((resolve10, reject) => {
-    resolvePromise = resolve10;
+  const promise = new Promise((resolve11, reject) => {
+    resolvePromise = resolve11;
     rejectPromise = reject;
   });
   return {
@@ -968,7 +968,7 @@ function spawnCli(options) {
   }
 }
 function execCli(executable, args, options) {
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve11, reject) => {
     const launch = launchCommand(executable, args, options.env, { cwd: options.cwd });
     const exited = createDeferred();
     let timedOut = false;
@@ -998,11 +998,11 @@ function execCli(executable, args, options) {
           return;
         }
         if (!error) {
-          resolve10({ stdout, stderr, exitCode: 0 });
+          resolve11({ stdout, stderr, exitCode: 0 });
           return;
         }
         if (typeof error.code === "number" && !error.killed) {
-          resolve10({ stdout, stderr, exitCode: error.code });
+          resolve11({ stdout, stderr, exitCode: error.code });
           return;
         }
         reject(Object.assign(error, { stdout, stderr }));
@@ -1077,12 +1077,12 @@ function terminateTree(kill, exited, { graceMs = SIGTERM_GRACE_MS, unref = false
     } catch {
     }
   };
-  const gaveUp = new Promise((resolve10) => {
+  const gaveUp = new Promise((resolve11) => {
     send("SIGTERM");
     killTimer = setTimeout(() => {
       if (exited.settled) return;
       send("SIGKILL");
-      giveUpTimer = setTimeout(resolve10, graceMs);
+      giveUpTimer = setTimeout(resolve11, graceMs);
       if (unref) giveUpTimer.unref?.();
     }, graceMs);
     if (unref) killTimer.unref?.();
@@ -1399,8 +1399,8 @@ function createInputQueue() {
             continue;
           }
           if (ended) return;
-          await new Promise((resolve10) => {
-            wake = resolve10;
+          await new Promise((resolve11) => {
+            wake = resolve11;
           });
           wake = void 0;
         }
@@ -1595,7 +1595,7 @@ async function createClaudeSession(opts) {
     if (active) return Promise.reject(new Error("Claude session already has an active turn"));
     const { prompt, signal, timeoutMs, ...callbacks } = turnOptions;
     if (signal?.aborted) return Promise.reject(runAborted("claude"));
-    return new Promise((resolve10, reject) => {
+    return new Promise((resolve11, reject) => {
       let timeoutTimer;
       let graceTimer;
       const cleanup = () => {
@@ -1624,7 +1624,7 @@ async function createClaudeSession(opts) {
         mcpPollDeadline: Date.now() + MCP_STATUS_POLL_LIMIT_MS,
         resolve: (result) => {
           cleanup();
-          resolve10(result);
+          resolve11(result);
         },
         reject: (error) => {
           cleanup();
@@ -1914,13 +1914,13 @@ function startJsonRpcProcess(options) {
     request(method, params = {}, requestTimeoutMs) {
       if (closed) return Promise.reject(new Error(`${label} is closed`));
       const id = nextId++;
-      return new Promise((resolve10, reject) => {
+      return new Promise((resolve11, reject) => {
         const limit = requestTimeoutMs === void 0 ? timeoutMs : requestTimeoutMs;
         const timer = limit === null ? void 0 : setTimeout(() => {
           pending.delete(id);
           reject(new TimeoutError(`${label} request timed out: ${method}`));
         }, limit);
-        pending.set(id, { resolve: resolve10, reject, timer });
+        pending.set(id, { resolve: resolve11, reject, timer });
         send({ id, method, params });
       });
     },
@@ -2448,9 +2448,9 @@ async function forkCodexThread(options) {
 }
 
 // src/agy-session.ts
-import { lstat as lstat2, mkdtemp, readdir as readdir2, rm } from "node:fs/promises";
+import { lstat as lstat2, mkdtemp, readdir as readdir3, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 
 // src/acp-config.ts
 import { readFile, stat } from "node:fs/promises";
@@ -2644,10 +2644,10 @@ async function askAcpPermission(input3) {
   const fire = () => answered.abort();
   input3.ended.addEventListener("abort", fire, { once: true });
   try {
-    const answer = await new Promise((resolve10) => {
-      answered.signal.addEventListener("abort", () => resolve10(void 0), { once: true });
+    const answer = await new Promise((resolve11) => {
+      answered.signal.addEventListener("abort", () => resolve11(void 0), { once: true });
       if (input3.ended.aborted) {
-        resolve10(void 0);
+        resolve11(void 0);
         return;
       }
       Promise.resolve().then(() => callback({
@@ -2655,7 +2655,7 @@ async function askAcpPermission(input3) {
         toolCall: input3.toolCall,
         options: choices.map((choice) => ({ id: choice.optionId, name: choice.name ?? choice.optionId, kind: choice.kind ?? "" })),
         ...input3.paths ? { paths: input3.paths } : {}
-      }, { signal: answered.signal })).then((value) => resolve10(value), () => resolve10(void 0));
+      }, { signal: answered.signal })).then((value) => resolve11(value), () => resolve11(void 0));
     });
     if (answered.signal.aborted) return ACP_CANCELLED;
     if (answer === void 0) return acpRejected(kind, choices);
@@ -3376,6 +3376,126 @@ function nodeSqliteStepReader(sqlite, options = {}) {
   };
 }
 
+// src/agy-process.ts
+import { createHash } from "node:crypto";
+import { readdir as readdir2, readFile as readFile3, stat as stat3 } from "node:fs/promises";
+import { join as join2, resolve } from "node:path";
+var leases = /* @__PURE__ */ new WeakMap();
+function leaseAgyProcess(held, cwd) {
+  const lease = leases.get(held);
+  if (!lease) throw new Error("not a process startAgyProcess started");
+  return lease(cwd);
+}
+function withoutLaunch(options) {
+  const { executablePath: _path, env: _env, spawnFn: _spawn, geminiDir: _gemini, appDataDir: _data, authMethod: _auth, dangerouslySkipPermissions: _skip, ...own } = options;
+  return own;
+}
+var MAX_FILES2 = 5e3;
+var MAX_DEPTH = 8;
+var SKIPPED = /* @__PURE__ */ new Set([".git", "node_modules"]);
+async function stamp(path) {
+  try {
+    const info = await stat3(path);
+    return `${path}:${info.size}:${info.mtimeMs}`;
+  } catch {
+    return `${path}:-`;
+  }
+}
+async function filesBelow(folder, found = [], depth = 0) {
+  if (depth > MAX_DEPTH) throw new Error("too many folders");
+  const entries = await readdir2(folder, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (SKIPPED.has(entry.name)) continue;
+    const path = join2(folder, entry.name);
+    const isFolder = entry.isDirectory() || entry.isSymbolicLink() && await stat3(path).then((info) => info.isDirectory(), () => false);
+    if (isFolder) await filesBelow(path, found, depth + 1);
+    else if (found.push(path) > MAX_FILES2) throw new Error("too many files");
+  }
+  return found;
+}
+async function settingsState(cwd, { env = process.env, executablePath, geminiDir, appDataDir }) {
+  const program = executablePath || "agy";
+  const home = agyGeminiDir({ geminiDir, env });
+  const files = [
+    resolveExecutable(program, env, { cwd }) ?? program,
+    ...["GEMINI.md", "AGENTS.md", "settings.json"].map((name) => join2(home, name)),
+    join2(agyDataRoot({ geminiDir, appDataDir, env }), "settings.json")
+  ];
+  try {
+    const folders = [join2(home, "config"), join2(cwd, ".agents"), join2(cwd, ".gemini")];
+    for (const found of await Promise.all(folders.map((folder) => filesBelow(folder)))) files.push(...found);
+  } catch {
+    return void 0;
+  }
+  return (await Promise.all(files.sort().map(stamp))).join("\n");
+}
+async function conversationState(root, sessionId) {
+  return (await Promise.all([".db", ".db-wal"].map((suffix) => stamp(join2(root, "conversations", `${sessionId}${suffix}`))))).join("\n");
+}
+function launchOf(options) {
+  const { executablePath, env, spawnFn, geminiDir, appDataDir, authMethod, dangerouslySkipPermissions } = options;
+  return withoutUndefined({ executablePath, env, spawnFn, geminiDir, appDataDir, authMethod, dangerouslySkipPermissions });
+}
+async function toolsState(root, server) {
+  const folder = join2(root, "mcp", server);
+  const names = (await readdir2(folder).catch(() => [])).sort();
+  const texts = await Promise.all(names.map((name) => readFile3(join2(folder, name), "utf8").catch(() => "")));
+  return createHash("sha256").update(JSON.stringify([names, texts])).digest("hex");
+}
+async function startAgyProcess(options) {
+  const cwd = resolve(options.cwd);
+  const launch = launchOf(options);
+  const root = agyDataRoot({ geminiDir: launch.geminiDir, appDataDir: launch.appDataDir, env: launch.env ?? process.env });
+  const startedWith = await settingsState(cwd, launch);
+  const { dangerouslySkipPermissions: skipPermissions = false, ...start } = launch;
+  const started = await startAgyAcp({ cwd, ...start, skipPermissions, ...options.signal ? { signal: options.signal } : {} });
+  const { client, whenExited } = started;
+  let closed = false;
+  let leased = false;
+  const conversations = /* @__PURE__ */ new Map();
+  const servers = /* @__PURE__ */ new Map();
+  client.onClose(() => {
+    closed = true;
+  });
+  const held = {
+    get closed() {
+      return closed;
+    },
+    async isCurrent() {
+      if (closed || leased || startedWith === void 0) return false;
+      const [settings, ...unchanged] = await Promise.all([
+        settingsState(cwd, launch),
+        ...[...conversations].map(async ([id, state]) => await conversationState(root, id) === state),
+        ...[...servers].map(async ([name, state]) => await toolsState(root, name) === state)
+      ]);
+      return !closed && !leased && settings === startedWith && unchanged.every(Boolean);
+    },
+    onClose: (handler) => client.onClose(handler),
+    async close() {
+      client.close();
+      await whenExited;
+    }
+  };
+  leases.set(held, (sessionCwd) => {
+    if (closed) throw new Error("agy process is closed");
+    if (resolve(sessionCwd) !== cwd) throw new Error("agy process was started in another folder");
+    if (leased) throw new Error("agy process already has a session open");
+    leased = true;
+    return {
+      started,
+      launch,
+      async opened(names) {
+        for (const name of names) if (!servers.has(name)) servers.set(name, await toolsState(root, name));
+      },
+      async release(sessionId) {
+        conversations.set(sessionId, await conversationState(root, sessionId));
+        leased = false;
+      }
+    };
+  });
+  return held;
+}
+
 // src/agy-session.ts
 var AGY_INTERRUPT_GRACE_MS = 15e3;
 var OPEN_TIMEOUT_MS = 6e4;
@@ -3393,7 +3513,7 @@ async function removeAgyConversationFiles(root, sessionId) {
   if (!isAgyId(sessionId)) return;
   let failure2;
   const remove = async (segments, recursive = false) => {
-    const path = join2(root, ...segments);
+    const path = join3(root, ...segments);
     try {
       const info = await lstat2(path);
       if (info.isSymbolicLink()) return;
@@ -3424,12 +3544,12 @@ async function removeThrowawayFiles(options, root, sessionId) {
 async function workspaceUntouched(cwd) {
   const allowed = { ".agents": "skills", ".gemini": "skills" };
   try {
-    for (const name of await readdir2(cwd)) {
+    for (const name of await readdir3(cwd)) {
       const inner = allowed[name];
       if (!inner) return false;
-      const entries = await readdir2(join2(cwd, name));
+      const entries = await readdir3(join3(cwd, name));
       if (entries.some((entry) => entry !== inner)) return false;
-      if (entries.length && (await readdir2(join2(cwd, name, inner))).length > 0) return false;
+      if (entries.length && (await readdir3(join3(cwd, name, inner))).length > 0) return false;
     }
     return true;
   } catch {
@@ -3439,7 +3559,7 @@ async function workspaceUntouched(cwd) {
 function agyImageBlock(path) {
   return imageBlock(path, (message, code) => new AgyTurnError(message, { kind: "invalid_request", code }));
 }
-async function createAgySession(options) {
+function checkOptions(options) {
   if (options.commandHoldMs !== void 0 && !(Number.isFinite(options.commandHoldMs) && options.commandHoldMs > 0)) {
     throw new Error("commandHoldMs must be a positive number of milliseconds");
   }
@@ -3461,7 +3581,15 @@ async function createAgySession(options) {
     if (options.mode !== void 0) throw new Error("isolated agy runs cannot set a mode");
     if (options.dangerouslySkipPermissions) throw new Error("isolated agy runs cannot skip permissions");
   }
-  const cwd = options.isolated ? await mkdtemp(join2(tmpdir(), "agent-cli-runner-agy-")) : options.cwd;
+  if (options.process && (options.isolated || options.ephemeral || options.forkSessionId)) {
+    throw new Error("an agy session that keeps no files needs a process of its own");
+  }
+}
+async function createAgySession(given) {
+  checkOptions(given);
+  const lease = given.process ? leaseAgyProcess(given.process, given.cwd) : void 0;
+  const options = lease ? { ...withoutLaunch(given), ...lease.launch } : given;
+  const cwd = options.isolated ? await mkdtemp(join3(tmpdir(), "agent-cli-runner-agy-")) : options.cwd;
   const removeTempCwd = async () => {
     if (options.isolated) await rm(cwd, { recursive: true, force: true }).catch(() => {
     });
@@ -3470,7 +3598,7 @@ async function createAgySession(options) {
   const root = agyDataRoot({ geminiDir: options.geminiDir, appDataDir: options.appDataDir, env });
   let started;
   try {
-    started = await startAgyAcp({
+    started = lease?.started ?? await startAgyAcp({
       cwd,
       env,
       ...options.executablePath ? { executablePath: options.executablePath } : {},
@@ -3497,6 +3625,7 @@ async function createAgySession(options) {
       client,
       whenExited,
       agent,
+      lease,
       removeTempCwd,
       onOpened: (id) => {
         openedId = id;
@@ -3522,7 +3651,7 @@ function appendCapability(agent) {
   return systemPrompt?.append === true;
 }
 async function openSession(context) {
-  const { options, cwd, root, client, whenExited, agent } = context;
+  const { options, cwd, root, client, whenExited, agent, lease } = context;
   const isolated = options.isolated === true;
   const diagnose = (message) => {
     safeCallback(() => options.onDiagnostic?.(message));
@@ -3541,6 +3670,13 @@ async function openSession(context) {
   let closed = false;
   let retiring = false;
   let closePromise;
+  let closedBy;
+  const closeHandlers = /* @__PURE__ */ new Set();
+  const tellClosed = (error) => {
+    if (closedBy) return;
+    closedBy = error;
+    for (const handler of closeHandlers) safeCallback(() => handler(error));
+  };
   let configOptions = [];
   let currentMode;
   let availableModes = [];
@@ -3549,6 +3685,7 @@ async function openSession(context) {
   const commandsAnnounced = createDeferred();
   const toolCalls = /* @__PURE__ */ new Map();
   const agents = /* @__PURE__ */ new Map();
+  let launchedSubagent = false;
   const endedAgents = /* @__PURE__ */ new Set();
   const suppressedTools = /* @__PURE__ */ new Set();
   let lastUsage;
@@ -4023,17 +4160,17 @@ async function openSession(context) {
     }, interruptGraceMs);
     commandHoldGraceTimer.unref?.();
   };
-  const dbPath = () => isAgyId(sessionId) ? join2(root, "conversations", `${sessionId}.db`) : void 0;
+  const dbPath = () => isAgyId(sessionId) ? join3(root, "conversations", `${sessionId}.db`) : void 0;
   const sleepAbortable = (ms, signal) => {
     if (signal.aborted) return Promise.resolve(false);
-    return new Promise((resolve10) => {
+    return new Promise((resolve11) => {
       const onAbort = () => {
         clearTimeout(timer);
-        resolve10(false);
+        resolve11(false);
       };
       const timer = setTimeout(() => {
         signal.removeEventListener("abort", onAbort);
-        resolve10(!signal.aborted);
+        resolve11(!signal.aborted);
       }, ms);
       timer.unref?.();
       signal.addEventListener("abort", onAbort, { once: true });
@@ -4183,7 +4320,7 @@ ${prompt}` : prompt
       suppressReleasedTools(target);
       if (closeAfter) retiring = true;
       finish(target, { error: target.interruption ?? runAborted("agy") });
-      if (closeAfter) void close();
+      if (closeAfter) void endProcess();
     };
     try {
       flush(target);
@@ -4211,7 +4348,7 @@ ${prompt}` : prompt
         finish(target, { error: outcome.error });
         if (outcome.error.broken || closeAfter) {
           if (closeAfter) diagnose("agy did not answer session/cancel after commandHoldMs; closing session");
-          void close();
+          void endProcess();
         }
         return;
       }
@@ -4219,7 +4356,7 @@ ${prompt}` : prompt
       await settleSuccess(target);
       if (closeAfter) {
         diagnose("agy did not answer session/cancel after commandHoldMs; closing session");
-        void close();
+        void endProcess();
       }
     } finally {
       if (target.done.settled) target.releaseFinalizing = false;
@@ -4346,7 +4483,7 @@ ${prompt}` : prompt
   };
   const closeWith = async (reason) => {
     if (run) finish(run, { error: reason });
-    await close();
+    await endProcess();
   };
   const startContinuation = (reason) => {
     if (quietUntilPrompt || closed || !options.onContinuation) return void 0;
@@ -4372,6 +4509,7 @@ ${prompt}` : prompt
     const merged = mergeAgyToolCall(existing, update);
     if (!merged) return;
     toolCalls.set(id, merged);
+    if (isAgySubagentCall(merged)) launchedSubagent = true;
     if (!target) {
       if (isTerminalToolStatus(merged.status)) toolCalls.delete(id);
       return;
@@ -4578,12 +4716,12 @@ ${prompt}` : prompt
         return;
     }
   };
-  client.onNotification((method, params) => {
+  const stopUpdates = client.onNotification((method, params) => {
     if (method !== "session/update" || !isRecord(params)) return;
     if (sessionId && params.sessionId !== sessionId) return;
     if (isRecord(params.update)) handleUpdate(params.update);
   });
-  client.onServerRequest(async (request) => {
+  const stopRequests = client.onServerRequest(async (request) => {
     if (request.method !== "session/request_permission") {
       throw new UnsupportedServerRequestError(request.method);
     }
@@ -4616,15 +4754,16 @@ ${prompt}` : prompt
       }
     }
   });
-  client.onStderr((chunk) => {
+  const stopStderr = client.onStderr((chunk) => {
     const target = run;
     if (target) safeCallback(() => target.callbacks.onStderr?.(chunk));
   });
-  client.onClose((error) => {
+  const stopClose = client.onClose((error) => {
     const wasClosed = closed;
     closed = true;
     if (run) finish(run, { error });
     if (!wasClosed) interruptAgents();
+    tellClosed(error);
   });
   const defaults = {};
   let pendingSettings = Promise.resolve();
@@ -4709,6 +4848,7 @@ ${prompt}` : prompt
     }
   }
   context.onOpened(sessionId);
+  await lease?.opened((options.mcpServers ?? []).map((server) => server.name));
   if (options.signal?.aborted) throw new AbortError();
   applyModes(openedRecord.modes);
   applyConfig(openedRecord.configOptions);
@@ -4852,16 +4992,24 @@ ${prompt}` : prompt
       if (timer) clearTimeout(timer);
     }
   };
-  const close = () => {
+  const idle = () => !run && toolCalls.size === 0 && !launchedSubagent;
+  const shut = (keepProcess) => {
     if (closePromise) return closePromise;
     const wasClosed = closed;
+    const keep = keepProcess && lease !== void 0 && !closed && !retiring && idle();
     closed = true;
     if (run) finish(run, { error: new Error("agy session closed") });
     interruptAgents();
     closePromise = (async () => {
+      let answered = false;
       if (!wasClosed && hasCapability(agent.capabilities, "sessionCapabilities", "close")) {
-        await client.request("session/close", { sessionId }, CLOSE_TIMEOUT_MS).catch(() => {
-        });
+        answered = await client.request("session/close", { sessionId }, CLOSE_TIMEOUT_MS).then(() => true, () => false);
+      }
+      if (keep && answered && idle()) {
+        for (const stop of [stopUpdates, stopRequests, stopStderr, stopClose]) stop();
+        await lease.release(sessionId);
+        tellClosed(new Error("agy session closed"));
+        return;
       }
       client.close();
       await whenExited;
@@ -4870,6 +5018,10 @@ ${prompt}` : prompt
     })();
     return closePromise;
   };
+  const close = () => shut(true);
+  function endProcess() {
+    return shut(false);
+  }
   return {
     get sessionId() {
       return sessionId;
@@ -4902,7 +5054,14 @@ ${prompt}` : prompt
       return accepted.promise;
     },
     onClose(handler) {
-      return client.onClose(handler);
+      if (closedBy) {
+        const error = closedBy;
+        safeCallback(() => handler(error));
+        return () => {
+        };
+      }
+      closeHandlers.add(handler);
+      return () => closeHandlers.delete(handler);
     },
     close
   };
@@ -4970,7 +5129,7 @@ async function runAgy(opts) {
 // src/opencode-session.ts
 import { mkdtemp as mkdtemp2, rm as rm2 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import { join as join3, resolve as resolve2 } from "node:path";
+import { join as join4, resolve as resolve3 } from "node:path";
 
 // src/opencode-config.ts
 import { readFileSync } from "node:fs";
@@ -5203,7 +5362,7 @@ async function startOpencodeAcp(options) {
 }
 
 // src/opencode-items.ts
-import { resolve } from "node:path";
+import { resolve as resolve2 } from "node:path";
 var TOOL_NAMES2 = {
   skill: "Skill",
   shell: "Bash",
@@ -5281,7 +5440,7 @@ function opencodeEditPaths(call, cwd, paths = /* @__PURE__ */ new Map()) {
   const files = metadata(call).files;
   const extra = [field2(call, ["path", "filePath"]), ...Array.isArray(files) ? files.filter(isRecord).map((file) => file.file) : []];
   for (const path of acpPaths(call, extra)) {
-    const key = cwd ? resolve(cwd, path) : path;
+    const key = cwd ? resolve2(cwd, path) : path;
     if (!paths.has(key)) paths.set(key, path);
   }
   return paths;
@@ -5487,7 +5646,7 @@ async function createOpencodeSession(options) {
     ...options.config ? { config: options.config } : {}
   });
   const env = opencodeChildEnv(options.env ?? process.env, launch);
-  const cwd = options.isolated ? await mkdtemp2(join3(tmpdir2(), "agent-cli-runner-opencode-")) : resolve2(options.cwd);
+  const cwd = options.isolated ? await mkdtemp2(join4(tmpdir2(), "agent-cli-runner-opencode-")) : resolve3(options.cwd);
   const removeTempCwd = async () => {
     if (options.isolated) await rm2(cwd, { recursive: true, force: true }).catch(() => {
     });
@@ -6516,13 +6675,13 @@ async function runOpencode(opts) {
 }
 
 // src/agy-fork.ts
-import { resolve as resolve3 } from "node:path";
+import { resolve as resolve4 } from "node:path";
 var FORK_TIMEOUT_MS = 6e4;
 var CLOSE_TIMEOUT_MS3 = 2e3;
 async function forkAgySession(sessionId, options) {
   const { signal, geminiDir, appDataDir } = options;
   const env = options.env ?? process.env;
-  const cwd = resolve3(options.cwd);
+  const cwd = resolve4(options.cwd);
   const started = await startAgyAcp({
     cwd,
     env,
@@ -6562,11 +6721,11 @@ async function deleteAgySession(sessionId, options = {}) {
 }
 
 // src/opencode-fork.ts
-import { resolve as resolve4 } from "node:path";
+import { resolve as resolve5 } from "node:path";
 var REQUEST_TIMEOUT_MS = 3e4;
 var CLOSE_TIMEOUT_MS4 = 2e3;
 async function withOpencode(sessionId, options, use) {
-  const cwd = resolve4(options.cwd);
+  const cwd = resolve5(options.cwd);
   const release = reserveOpencodeSession(sessionId);
   try {
     const started = await startOpencodeAcp({
@@ -6630,11 +6789,11 @@ async function deleteOpencodeSession(sessionId, options) {
 // src/hermes-session.ts
 import { mkdtemp as mkdtemp3, rm as rm3 } from "node:fs/promises";
 import { tmpdir as tmpdir3 } from "node:os";
-import { join as join4, resolve as resolve7 } from "node:path";
+import { join as join5, resolve as resolve8 } from "node:path";
 
 // src/hermes-client.ts
 import { spawn as nodeSpawn6 } from "node:child_process";
-import { resolve as resolve5 } from "node:path";
+import { resolve as resolve6 } from "node:path";
 var HERMES_MIN_VERSION = "0.23.5";
 var INITIALIZE_TIMEOUT_MS3 = 9e4;
 var CLIENT_INFO4 = { name: "agent-cli-runner", title: "Agent CLI Runner", version };
@@ -6650,7 +6809,7 @@ function hermesProfileArgs(profile) {
   return ["-p", profile];
 }
 function hermesExecutable(cwd, executablePath) {
-  return executablePath && /[\\/]/.test(executablePath) ? resolve5(cwd, executablePath) : executablePath;
+  return executablePath && /[\\/]/.test(executablePath) ? resolve6(cwd, executablePath) : executablePath;
 }
 function versionAtLeast(value, minimum) {
   const parse = (text3) => /^(\d+)\.(\d+)\.(\d+)/.exec(text3)?.slice(1).map(Number);
@@ -6904,7 +7063,7 @@ function hermesTurnUsage(current, previous, context, model) {
 var NO_USAGE = Object.freeze({ inputTokens: 0, cachedReadTokens: 0, outputTokens: 0 });
 
 // src/hermes-sessions.ts
-import { resolve as resolve6 } from "node:path";
+import { resolve as resolve7 } from "node:path";
 function defaultHermesExec(executablePath = "hermes") {
   return (args, options) => execCli(executablePath, args, options);
 }
@@ -6933,7 +7092,7 @@ async function forkHermesSession(sessionId, options) {
   assertHermesSessionId(sessionId);
   if (options.signal?.aborted) throw new AbortError();
   const release = hermesSessions.reserve(hermesSessionKey(options.profile, sessionId));
-  const cwd = resolve6(options.cwd);
+  const cwd = resolve7(options.cwd);
   const timeoutMs = options.timeoutMs ?? FORK_TIMEOUT_MS2;
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -7096,7 +7255,7 @@ async function createHermesSession(input3) {
   const env = childEnv("hermes", input3.env ?? process.env);
   const executablePath = hermesExecutable(input3.cwd, input3.executablePath);
   const options = executablePath ? { ...input3, executablePath } : input3;
-  const cwd = options.isolated ? await mkdtemp3(join4(tmpdir3(), "agent-cli-runner-hermes-")) : resolve7(options.cwd);
+  const cwd = options.isolated ? await mkdtemp3(join5(tmpdir3(), "agent-cli-runner-hermes-")) : resolve8(options.cwd);
   const removeTempCwd = async () => {
     if (options.isolated) await rm3(cwd, { recursive: true, force: true }).catch(() => {
     });
@@ -8001,7 +8160,7 @@ async function runHermes(opts) {
 // src/hermes-models.ts
 import { mkdtemp as mkdtemp4, rm as rm4 } from "node:fs/promises";
 import { tmpdir as tmpdir4 } from "node:os";
-import { join as join5 } from "node:path";
+import { join as join6 } from "node:path";
 var DISCOVERY_TIMEOUT_MS = 9e4;
 var INHERITED_EFFORT2 = "default";
 function hermesModelsFrom(configOptions) {
@@ -8027,7 +8186,7 @@ function hermesModelsFrom(configOptions) {
 async function listHermesModels(executable, cwd, options = {}) {
   const executablePath = hermesExecutable(cwd, executable) ?? executable;
   const env = childEnv("hermes", options.env ?? process.env);
-  const folder = await mkdtemp4(join5(tmpdir4(), "agent-cli-runner-hermes-models-"));
+  const folder = await mkdtemp4(join6(tmpdir4(), "agent-cli-runner-hermes-models-"));
   let sessionId;
   try {
     const { client, whenExited } = await startHermesAcp({
@@ -8817,7 +8976,7 @@ async function runIsolatedCodex(opts) {
     cwd: opts.cwd,
     env: childEnv("codex", opts.env ?? process.env)
   });
-  return new Promise((resolve10, reject) => {
+  return new Promise((resolve11, reject) => {
     let settled = false;
     let sessionId;
     let finalText = "";
@@ -8912,7 +9071,7 @@ async function runIsolatedCodex(opts) {
         reject(fatalError);
         return;
       }
-      resolve10({
+      resolve11({
         text: finalText.trim(),
         exitCode: code ?? -1,
         ...sessionId ? { sessionId } : {},
@@ -9085,10 +9244,10 @@ var PROVIDER_CAPABILITIES = Object.freeze({
 // src/agy-models.ts
 import { mkdtemp as mkdtemp5, rm as rm5 } from "node:fs/promises";
 import { tmpdir as tmpdir5 } from "node:os";
-import { join as join6 } from "node:path";
+import { join as join7 } from "node:path";
 var DISCOVERY_TIMEOUT_MS2 = 3e4;
 async function listAgyModels(executablePath, _cwd, { env = process.env, ...folders } = {}) {
-  const cwd = await mkdtemp5(join6(tmpdir5(), "agent-cli-runner-agy-"));
+  const cwd = await mkdtemp5(join7(tmpdir5(), "agent-cli-runner-agy-"));
   try {
     const { client, whenExited } = await startAgyAcp({ executablePath, cwd, env, ...folders });
     let sessionId;
@@ -9120,7 +9279,7 @@ async function listAgyModels(executablePath, _cwd, { env = process.env, ...folde
 import { spawn as spawn2 } from "node:child_process";
 import { mkdtemp as mkdtemp6, rm as rm6 } from "node:fs/promises";
 import { tmpdir as tmpdir6 } from "node:os";
-import { join as join7, resolve as resolve8 } from "node:path";
+import { join as join8, resolve as resolve9 } from "node:path";
 var tools = {
   read_file: "Read",
   write: "Write",
@@ -9194,7 +9353,7 @@ async function connect(options) {
   const proc = startJsonRpcProcess({
     cli: "grok",
     label: "Grok Build",
-    cwd: resolve8(options.cwd),
+    cwd: resolve9(options.cwd),
     command: options.executablePath ?? "grok",
     args,
     env: childEnv("grok", options.env),
@@ -9280,7 +9439,7 @@ async function openSession4(options, discovering) {
       }
     }
     const opened = await client.request(id ? "session/load" : "session/new", {
-      cwd: resolve8(options.cwd),
+      cwd: resolve9(options.cwd),
       mcpServers: acpMcpServers(options.mcpServers ?? []),
       ...id ? { sessionId: id } : {}
     }).catch((error) => {
@@ -9477,7 +9636,7 @@ async function runGrok(options) {
 async function listGrokModels(options) {
   const { cwd, env = process.env, executablePath = "grok", spawnFn, signal } = options;
   const command = resolveExecutable(executablePath, env, { cwd }) ?? executablePath;
-  const folder = await mkdtemp6(join7(tmpdir6(), "agent-cli-runner-grok-models-"));
+  const folder = await mkdtemp6(join8(tmpdir6(), "agent-cli-runner-grok-models-"));
   try {
     const session = await openSession4(
       {
@@ -9500,11 +9659,11 @@ async function listGrokModels(options) {
 }
 
 // src/opencode-models.ts
-import { resolve as resolve9 } from "node:path";
+import { resolve as resolve10 } from "node:path";
 var DISCOVERY_TIMEOUT_MS3 = 3e4;
 var CLOSE_TIMEOUT_MS5 = 5e3;
 async function listOpencodeModels(executablePath, folder, options = {}) {
-  const cwd = resolve9(folder);
+  const cwd = resolve10(folder);
   const env = opencodeChildEnv(options.env ?? process.env, opencodeLaunch({ role: "session" }));
   const launch = { executablePath, cwd, env, ...options.spawnFn ? { spawnFn: options.spawnFn } : {} };
   const start = (signal) => startOpencodeAcp({ ...launch, signal });
@@ -9865,7 +10024,7 @@ function createModelCatalogService(config = {}, deps = {}) {
 // src/agy-release.ts
 import { realpath as realpath2 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { basename, dirname, join as join8 } from "node:path";
+import { basename, dirname, join as join9 } from "node:path";
 
 // src/homebrew.ts
 import { realpath } from "node:fs/promises";
@@ -9937,7 +10096,7 @@ async function resolveAgyInstall(executable, env) {
   const cask = homebrewCaskAt(real);
   if (cask) return cask.cask === "antigravity-cli" ? { kind: "homebrew", ...cask } : { kind: "unknown" };
   const home = env.HOME ?? homedir2();
-  const binDir = await realpath2(join8(home, ".local", "bin")).catch(() => void 0);
+  const binDir = await realpath2(join9(home, ".local", "bin")).catch(() => void 0);
   if (binDir && basename(real) === "agy" && dirname(real) === binDir) return { kind: "native" };
   return { kind: "unknown" };
 }
@@ -9945,7 +10104,7 @@ async function resolveAgyInstall(executable, env) {
 // src/claude-install.ts
 import { realpath as realpath3 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 
 // src/npm-global.ts
 function nonNpmGlobalManagerAt(rawPath) {
@@ -10035,7 +10194,7 @@ function classifyClaudeInstall(realPath, doctor) {
 }
 async function isNativeClaudePath(realPath, env) {
   const rawHome = env.HOME ?? env.USERPROFILE ?? homedir3();
-  const versionsDir = await realpath3(join9(rawHome, ".local", "share", "claude", "versions")).catch(() => void 0);
+  const versionsDir = await realpath3(join10(rawHome, ".local", "share", "claude", "versions")).catch(() => void 0);
   if (!versionsDir) return false;
   const normalizedReal = realPath.replaceAll("\\", "/");
   const normalizedDir = versionsDir.replaceAll("\\", "/").replace(/\/+$/, "");
@@ -10053,7 +10212,7 @@ async function resolveClaudeInstall(executable, env, doctorOutput) {
 // src/codex-install.ts
 import { realpath as realpath4 } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 var CODEX_GITHUB_LATEST_URL = "https://github.com/openai/codex/releases/latest";
 var CODEX_NPM_LATEST_URL = "https://registry.npmjs.org/@openai/codex/latest";
 var CODEX_NPM_PACKAGE = "@openai/codex";
@@ -10077,15 +10236,15 @@ async function resolveCodexInstall(executable, env) {
   const real = await resolveRealPath(executable, env);
   if (!real) return { kind: "other" };
   const rawHome = env.HOME ?? env.USERPROFILE ?? homedir4();
-  const rawCodexHome = env.CODEX_HOME || join10(rawHome, ".codex");
+  const rawCodexHome = env.CODEX_HOME || join11(rawHome, ".codex");
   const codexHome = await realpath4(rawCodexHome).catch(() => rawCodexHome);
   return codexInstallAt(real, codexHome);
 }
 
 // src/opencode-install.ts
-import { realpath as realpath5, stat as stat3 } from "node:fs/promises";
+import { realpath as realpath5, stat as stat4 } from "node:fs/promises";
 import { homedir as homedir5 } from "node:os";
-import { dirname as dirname2, join as join11 } from "node:path";
+import { dirname as dirname2, join as join12 } from "node:path";
 var OPENCODE_NPM_PACKAGE = "@opencode/cli";
 var OPENCODE_NPM_URL = `https://registry.npmjs.org/${OPENCODE_NPM_PACKAGE}`;
 function opencodeInstallAt(real, home) {
@@ -10096,14 +10255,14 @@ function opencodeInstallAt(real, home) {
   const manager = globalNpmManagerAt(path, OPENCODE_NPM_PACKAGE);
   return manager ? { kind: manager } : { kind: "unknown" };
 }
-var isDirectory = (path) => stat3(path).then((info) => info.isDirectory(), () => false);
+var isDirectory = (path) => stat4(path).then((info) => info.isDirectory(), () => false);
 async function windowsPackagePath(shim) {
   const dir = dirname2(shim);
-  const beside = join11(dir, "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
-  if (await isDirectory(beside)) return join11(beside, "bin", "opencode");
+  const beside = join12(dir, "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
+  if (await isDirectory(beside)) return join12(beside, "bin", "opencode");
   if (dir.replaceAll("\\", "/").endsWith("/.bun/bin")) {
-    const global = join11(dir, "..", "install", "global", "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
-    if (await isDirectory(global)) return join11(global, "bin", "opencode");
+    const global = join12(dir, "..", "install", "global", "node_modules", ...OPENCODE_NPM_PACKAGE.split("/"));
+    if (await isDirectory(global)) return join12(global, "bin", "opencode");
   }
   return void 0;
 }
@@ -10119,8 +10278,8 @@ async function resolveOpencodeInstall(executable, env, { platform = process.plat
   }
   const real = await resolveRealPath(executable, env);
   if (!real) return { kind: "unknown" };
-  const curlDir = await realpath5(join11(rawHome, ".opencode", "bin")).catch(() => void 0);
-  if (curlDir && real === join11(curlDir, "opencode")) return { kind: "curl" };
+  const curlDir = await realpath5(join12(rawHome, ".opencode", "bin")).catch(() => void 0);
+  if (curlDir && real === join12(curlDir, "opencode")) return { kind: "curl" };
   return opencodeInstallAt(real, home);
 }
 function stableVersion(value) {
@@ -10393,9 +10552,9 @@ function createProviderUpdateService(config = {}, deps = {}) {
   const agyInstall = deps.resolveAgyInstall ?? resolveAgyInstall;
   const opencodeInstall = deps.resolveOpencodeInstall ?? resolveOpencodeInstall;
   const brewQueue = createBrewQueue();
-  async function resolved(resolve10, fallback) {
+  async function resolved(resolve11, fallback) {
     try {
-      return await resolve10();
+      return await resolve11();
     } catch {
       return fallback;
     }
@@ -10987,6 +11146,7 @@ export {
   runCodex,
   runGrok,
   runHermes,
-  runOpencode
+  runOpencode,
+  startAgyProcess
 };
 //# sourceMappingURL=index.js.map

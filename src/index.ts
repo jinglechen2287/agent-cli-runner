@@ -50,6 +50,8 @@ export type {
   AgyTurnOptions,
   CreateAgySessionOptions,
 } from "./agy-session.js";
+export { startAgyProcess } from "./agy-process.js";
+export type { AgyProcess, AgyProcessLaunch, AgyProcessOptions } from "./agy-process.js";
 export type { AgyStepReader, AgyLastStep } from "./agy-outcome.js";
 export { runOpencode } from "./run-opencode.js";
 export type { RunOpencodeOptions } from "./run-opencode.js";
