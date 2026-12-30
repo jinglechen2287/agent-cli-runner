@@ -19,7 +19,7 @@ describe("agyDataRoot", () => {
 
   it("prefers geminiDir, then GEMINI_HOME, then HOME/.gemini", () => {
     expect(agyDataRoot({ geminiDir: "/g", env: { GEMINI_HOME: "/h", HOME: "/home/u" } })).toBe(
-      join("/g", "antigravity-cli"),
+      resolve("/g", "antigravity-cli"),
     );
     expect(agyDataRoot({ env: { GEMINI_HOME: "/h", HOME: "/home/u" } })).toBe(resolve("/h", "antigravity-cli"));
     expect(agyDataRoot({ env: { HOME: "/home/u" } })).toBe(join("/home/u", ".gemini", "antigravity-cli"));
@@ -30,7 +30,7 @@ describe("agyDataRoot", () => {
     // agy is told nothing of an empty one, so it uses its own.
     expect(agyDataRoot({ geminiDir: "/g", appDataDir: "", env: {} })).toBe(agyDataRoot({ geminiDir: "/g", env: {} }));
     expect(agyDataRoot({ geminiDir: "/g", appDataDir: "antigravity-acp", env: {} })).toBe(
-      join("/g", "antigravity-acp"),
+      resolve("/g", "antigravity-acp"),
     );
   });
 });

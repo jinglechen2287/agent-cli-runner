@@ -487,7 +487,7 @@ describe("spawnCli", () => {
         spawnFn,
         command: "codex",
         args: [],
-        cwd: "/tmp",
+        cwd: tmpdir(),
         env: {},
       }),
     ).toThrow(MissingCliError);

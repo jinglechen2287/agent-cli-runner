@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startJsonRpcProcess, type JsonRpcClient } from "../src/jsonrpc-process.js";
 import { MissingCliError, TimeoutError } from "../src/errors.js";
@@ -262,7 +263,7 @@ describe("startJsonRpcProcess", () => {
         label: "agy acp",
         command: "agy",
         args: ["acp"],
-        cwd: "/tmp",
+        cwd: tmpdir(),
         env: {},
         spawnFn: () => {
           throw enoent;

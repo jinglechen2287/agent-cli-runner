@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const started = vi.hoisted(() => ({
@@ -121,10 +121,10 @@ describe("model discovery's environment", () => {
   });
 
   it("starts agy in the environment it is given, and cleans up in that profile", async () => {
-    const env = { GEMINI_HOME: "/accounts/work" };
+    const env = { GEMINI_HOME: resolve("/accounts/work") };
     await createModelCatalogService({ clis: { agy: { env } } }).getCatalog("agy", "/tmp");
     expect(started.agy).toMatchObject([{ env }]);
-    expect(started.cleaned).toEqual([join("/accounts/work", "antigravity-cli")]);
+    expect(started.cleaned).toEqual([resolve("/accounts/work", "antigravity-cli")]);
   });
 
   it("starts OpenCode in the environment it is given", async () => {
