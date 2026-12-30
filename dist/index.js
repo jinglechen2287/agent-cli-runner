@@ -3594,7 +3594,7 @@ import { spawn as nodeSpawn4 } from "node:child_process";
 import { resolve as resolve5 } from "node:path";
 
 // package.json
-var version = "0.11.0";
+var version = "0.12.0";
 
 // src/jsonrpc-peer.ts
 var DEFAULT_REQUEST_TIMEOUT_MS = 1e4;

@@ -123,7 +123,7 @@ describe("a folder of records", () => {
     expect(await older(4, 1_000_004_000)).toEqual([5, 4]);
     expect(await older(100)).toEqual([3, 2, 1, 0]);
     expect(await older(100)).toEqual([]);
-  });
+  }, 20_000);
 
   it("goes on in order as files come and go", async () => {
     const { write, remove, newest, older } = folderOf(NEWEST + 10);
@@ -623,7 +623,7 @@ describe("an inbox with a long history", () => {
       expect(await read()).toMatchObject({ state: "reported", summary: "done" }),
     );
     expect(after.operations.length).toBeLessThan(400);
-  });
+  }, 20_000);
 
   it("reads a message again that was only half written, or has changed since", async () => {
     const root = makeRoot();

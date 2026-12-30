@@ -1,8 +1,8 @@
 # Changelog
 
-Newest first. The current package version is 0.11.0.
+Newest first. The current package version is 0.12.0.
 
-## Unreleased
+## 0.12.0
 
 ### Removed
 

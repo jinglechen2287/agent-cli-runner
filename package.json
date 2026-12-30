@@ -1,6 +1,6 @@
 {
   "name": "agent-cli-runner",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Stream Claude Code, Codex app-server, the Antigravity CLI (agy), OpenCode, Hermes Agent and Grok Build from Node or Bun: session resume, tools, usage, and abort/timeout handling.",
   "type": "module",
   "main": "./dist/index.js",
