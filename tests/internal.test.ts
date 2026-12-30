@@ -1,13 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { TimeoutError } from "../src/errors.js";
-import {
-  createDeferred,
-  isTerminalAgentStatus,
-  planItem,
-  raceTimeout,
-  toPlanItems,
-  withoutUndefined,
-} from "../src/internal.js";
+import { createDeferred, raceTimeout } from "../src/timing.js";
+import { isTerminalAgentStatus } from "../src/background-agents.js";
+import { withoutUndefined } from "../src/internal.js";
+import { planItem, toPlanItems } from "../src/plan-items.js";
 import type { BackgroundAgentStatus } from "../src/types.js";
 
 describe("withoutUndefined", () => {
@@ -50,8 +46,7 @@ describe("raceTimeout", () => {
     vi.useFakeTimers();
     try {
       const failure = new TimeoutError("waited too long");
-      const outcome = raceTimeout([new Promise<never>(() => {})], 100, () => failure)
-        .catch((error: unknown) => error);
+      const outcome = raceTimeout([new Promise<never>(() => {})], 100, () => failure).catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(100);
       await expect(outcome).resolves.toBe(failure);
     } finally {
@@ -64,10 +59,15 @@ describe("toPlanItems", () => {
   const toItem = (entry: Record<string, unknown>) => planItem(entry.text, entry.status);
 
   it("normalizes every entry", () => {
-    expect(toPlanItems([
-      { text: "  Wire the   endpoint ", status: "inProgress" },
-      { text: "Ship it", status: "completed" },
-    ], toItem)).toEqual([
+    expect(
+      toPlanItems(
+        [
+          { text: "  Wire the   endpoint ", status: "inProgress" },
+          { text: "Ship it", status: "completed" },
+        ],
+        toItem,
+      ),
+    ).toEqual([
       { text: "Wire the endpoint", status: "in_progress" },
       { text: "Ship it", status: "completed" },
     ]);

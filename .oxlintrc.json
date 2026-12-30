@@ -1,0 +1,49 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "import", "promise", "unicorn", "oxc"],
+  "categories": { "correctness": "error" },
+  "options": { "reportUnusedDisableDirectives": "error", "typeAware": true },
+  "rules": {
+    "import/no-cycle": "error",
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_", "ignoreRestSiblings": true }],
+    "typescript/no-explicit-any": "error",
+    "typescript/consistent-type-imports": ["error", { "disallowTypeAnnotations": false }],
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/switch-exhaustiveness-check": ["error", { "considerDefaultExhaustiveForUnions": true }],
+    // Everything here is made by plain functions, whose methods use no `this`.
+    "typescript/unbound-method": "off",
+    // A list is copied before it is gone through where that may change it.
+    "unicorn/no-useless-spread": "off",
+    // The callback is the host's own, not a Node callback.
+    "promise/no-callback-in-promise": "off"
+  },
+  "overrides": [
+    {
+      "files": ["src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@anthropic-ai/claude-agent-sdk",
+                "allowTypeImports": true,
+                "message": "claude/sdk.ts loads it on first use. Import only types from it."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["**/run.js"],
+                "importNames": ["controlsOf"],
+                "message": "Only acp/runs.ts moves a run on."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    { "files": ["src/acp/runs.ts", "src/claude/sdk.ts"], "rules": { "no-restricted-imports": "off" } }
+  ],
+  "ignorePatterns": ["dist"]
+}

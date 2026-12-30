@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AbortError } from "../src/errors.js";
-import { runOpencode } from "../src/run-opencode.js";
+import { runOpencode } from "../src/opencode/one-shot.js";
 import { answer, fakeOpencode, SESSION } from "./helpers/fake-opencode.js";
 
 describe("runOpencode", () => {
@@ -24,15 +24,20 @@ describe("runOpencode", () => {
     const opencode = fakeOpencode();
     const controller = new AbortController();
     controller.abort();
-    await expect(runOpencode({ prompt: "a", cwd: "/tmp", spawnFn: opencode.spawnFn, signal: controller.signal }))
-      .rejects.toBeInstanceOf(AbortError);
+    await expect(
+      runOpencode({ prompt: "a", cwd: "/tmp", spawnFn: opencode.spawnFn, signal: controller.signal }),
+    ).rejects.toBeInstanceOf(AbortError);
     expect(opencode.requests).toHaveLength(0);
   });
 
   it("forwards onThinkingDelta to the session turn", async () => {
     const opencode = fakeOpencode({
       onPrompt: (message, fake) => {
-        fake.update({ sessionUpdate: "agent_thought_chunk", messageId: "m1:reasoning", content: { type: "text", text: "hmm" } });
+        fake.update({
+          sessionUpdate: "agent_thought_chunk",
+          messageId: "m1:reasoning",
+          content: { type: "text", text: "hmm" },
+        });
         answer("hello")(message, fake);
       },
     });

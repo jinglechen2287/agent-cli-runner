@@ -2,14 +2,8 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  classifyAgyOutcome,
-  classifyAgyTurnOutcome,
-  hasAgyWarningBanner,
-  loadNodeSqliteStepReader,
-  nodeSqliteStepReader,
-  type AgyLastStep,
-} from "../src/agy-outcome.js";
+import { classifyAgyTurnOutcome, hasAgyWarningBanner, type AgyLastStep } from "../src/agy/outcome.js";
+import { loadNodeSqliteStepReader, nodeSqliteStepReader } from "../src/agy/step-reader.js";
 import { AgyTurnError, ProviderTurnError } from "../src/errors.js";
 
 const NOW = new Date("2026-11-20T12:00:00.000Z");
@@ -51,7 +45,11 @@ const AGY_1_5_QUOTA_PAYLOAD = [
 }`,
 ].join("\n");
 
-describe("classifyAgyOutcome", () => {
+/** The failure alone, without where it was read from. */
+const classifyAgyOutcome = (...args: Parameters<typeof classifyAgyTurnOutcome>) =>
+  classifyAgyTurnOutcome(...args)?.error;
+
+describe("classifyAgyTurnOutcome", () => {
   it("passes a clean end_turn", () => {
     expect(classifyAgyOutcome("end_turn", undefined, NOW)).toBeUndefined();
     expect(classifyAgyOutcome("end_turn", { type: 15, payload: null, reachedModel: true }, NOW)).toBeUndefined();
@@ -66,7 +64,10 @@ describe("classifyAgyOutcome", () => {
     expect(error).toBeInstanceOf(AgyTurnError);
     expect(error).toBeInstanceOf(ProviderTurnError);
     expect(error).toMatchObject({
-      provider: "agy", kind: "usage_limit", retryable: true, code: "RESOURCE_EXHAUSTED",
+      provider: "agy",
+      kind: "usage_limit",
+      retryable: true,
+      code: "RESOURCE_EXHAUSTED",
       resetAt: "2026-11-20T12:00:30.000Z",
     });
   });
@@ -74,7 +75,9 @@ describe("classifyAgyOutcome", () => {
   it("reads a quota that names its reset time", () => {
     const error = classifyAgyOutcome(
       "end_turn",
-      errorStep("Error 429, Message: quota, Status: RESOURCE_EXHAUSTED reason:QUOTA_EXHAUSTED quotaResetTimeStamp:2026-11-21T00:00:00Z ]"),
+      errorStep(
+        "Error 429, Message: quota, Status: RESOURCE_EXHAUSTED reason:QUOTA_EXHAUSTED quotaResetTimeStamp:2026-11-21T00:00:00Z ]",
+      ),
       NOW,
     );
     expect(error).toMatchObject({ kind: "usage_limit", retryable: true, resetAt: "2026-11-21T00:00:00Z" });
@@ -82,7 +85,10 @@ describe("classifyAgyOutcome", () => {
 
   it("treats a refusal stop reason as a usage limit even without a step", () => {
     expect(classifyAgyOutcome("refusal", undefined, NOW)).toMatchObject({
-      kind: "usage_limit", retryable: true, code: "QUOTA_EXHAUSTED", stopReason: "refusal",
+      kind: "usage_limit",
+      retryable: true,
+      code: "QUOTA_EXHAUSTED",
+      stopReason: "refusal",
     });
   });
 
@@ -92,22 +98,27 @@ describe("classifyAgyOutcome", () => {
       errorStep("messages.3.content.0: Invalid `signature` in `thinking` block"),
       NOW,
     );
-    expect(error).toMatchObject({ kind: "provider_error", broken: true, retryable: true });
+    expect(error).toMatchObject({ kind: "provider_error", broken: true, retryable: false });
   });
 
   it("makes a 404 after the model answered retryable, and one before it not", () => {
     const text = "NOT_FOUND (code 404): Requested entity was not found.";
     expect(classifyAgyOutcome("end_turn", errorStep(text, true), NOW)).toMatchObject({
-      kind: "provider_error", retryable: true, code: "NOT_FOUND", broken: false,
+      kind: "provider_error",
+      retryable: true,
+      code: "NOT_FOUND",
+      broken: false,
     });
     expect(classifyAgyOutcome("end_turn", errorStep(text, false), NOW)).toMatchObject({
-      kind: "provider_error", retryable: false,
+      kind: "provider_error",
+      retryable: false,
     });
   });
 
   it("fails any other error step", () => {
     expect(classifyAgyOutcome("end_turn", errorStep("panic: something odd"), NOW)).toMatchObject({
-      kind: "provider_error", retryable: false,
+      kind: "provider_error",
+      retryable: false,
     });
   });
 
@@ -118,7 +129,8 @@ describe("classifyAgyOutcome", () => {
       code: "RESOURCE_EXHAUSTED",
       retryable: true,
       resetAt: "2026-12-02T22:29:39Z",
-      message: "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h46m19s.",
+      message:
+        "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h46m19s.",
     });
   });
 
@@ -135,7 +147,9 @@ describe("classifyAgyOutcome", () => {
 
     const withEscaped = classifyAgyOutcome(
       "end_turn",
-      errorStep(`RESOURCE_EXHAUSTED (code 429): quota {\\"quotaResetTimeStamp\\": \\"2026-12-02T22:29:39Z\\", \\"reason\\": \\"QUOTA_EXHAUSTED\\"}`),
+      errorStep(
+        `RESOURCE_EXHAUSTED (code 429): quota {\\"quotaResetTimeStamp\\": \\"2026-12-02T22:29:39Z\\", \\"reason\\": \\"QUOTA_EXHAUSTED\\"}`,
+      ),
       NOW,
     );
     expect(withEscaped).toMatchObject({
@@ -175,21 +189,31 @@ describe("classifyAgyOutcome", () => {
 
 describe("classifyAgyTurnOutcome and warning fallback", () => {
   it("sets resumeWith continue only on post-model 404", () => {
-    const post = classifyAgyTurnOutcome("end_turn", errorStep("NOT_FOUND (code 404): Requested entity was not found.", true, 961), NOW);
+    const post = classifyAgyTurnOutcome(
+      "end_turn",
+      errorStep("NOT_FOUND (code 404): Requested entity was not found.", true, 961),
+      NOW,
+    );
     expect(post).toMatchObject({
       resumeWith: "continue",
       source: "steps-db",
       error: { kind: "provider_error", code: "NOT_FOUND", retryable: true },
     });
 
-    const pre = classifyAgyTurnOutcome("end_turn", errorStep("NOT_FOUND (code 404): Requested entity was not found.", false, 961), NOW);
+    const pre = classifyAgyTurnOutcome(
+      "end_turn",
+      errorStep("NOT_FOUND (code 404): Requested entity was not found.", false, 961),
+      NOW,
+    );
     expect(pre?.resumeWith).toBeUndefined();
     expect(pre?.error).toMatchObject({ kind: "provider_error", code: "NOT_FOUND", retryable: false });
   });
 
   it("detects trailing warning banners and classifies quota and status errors only when fallback is passed", () => {
-    const individual = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h46m19s.\n";
-    const prefixed = "Drawing the frames now.\n⚠ Third-party quota reached. Please switch to Gemini models. Resets in 4h54m51s.\n";
+    const individual =
+      "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h46m19s.\n";
+    const prefixed =
+      "Drawing the frames now.\n⚠ Third-party quota reached. Please switch to Gemini models. Resets in 4h54m51s.\n";
     const notFound = "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n";
     const proseMention = "The log showed:\n⚠ Individual quota reached.\nLet me know if you want a fix.";
 
@@ -229,7 +253,9 @@ describe("classifyAgyTurnOutcome and warning fallback", () => {
 
     // Unrecognized warning note, unanchored status mention, or non-trailing warning stays clean.
     expect(classifyAgyTurnOutcome("end_turn", undefined, NOW, "⚠ Just a note about CSS padding.")).toBeUndefined();
-    expect(classifyAgyTurnOutcome("end_turn", undefined, NOW, "⚠ For example, NOT_FOUND (code 404): sample.")).toBeUndefined();
+    expect(
+      classifyAgyTurnOutcome("end_turn", undefined, NOW, "⚠ For example, NOT_FOUND (code 404): sample."),
+    ).toBeUndefined();
     expect(classifyAgyTurnOutcome("end_turn", undefined, NOW, proseMention)).toBeUndefined();
     // Without passing warningFallback (for example on a confirmed step 15), nothing triggers.
     expect(classifyAgyTurnOutcome("end_turn", { type: 15, payload: null, reachedModel: true }, NOW)).toBeUndefined();
@@ -244,35 +270,36 @@ afterEach(() => {
 describe("loadNodeSqliteStepReader", async () => {
   const reader = await loadNodeSqliteStepReader();
   const sqlite = await import("node:sqlite").catch(() => undefined);
-  it.skipIf(!reader || !sqlite)("reads the newest step with its index, whether the model answered, and reports read errors", async () => {
-    const root = mkdtempSync(join(tmpdir(), "agy-steps-"));
-    roots.push(root);
-    const file = join(root, "s.db");
-    const database = new sqlite!.DatabaseSync(file);
-    database.exec("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)");
-    const insert = database.prepare("INSERT INTO steps VALUES (?, ?, ?)");
-    insert.run(0, 14, new Uint8Array([1]));
-    insert.run(1, 15, new Uint8Array([2]));
-    insert.run(2, 17, new TextEncoder().encode("boom"));
-    database.close();
+  it.skipIf(!reader || !sqlite)(
+    "reads the newest step with its index, whether the model answered, and reports read errors",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "agy-steps-"));
+      roots.push(root);
+      const file = join(root, "s.db");
+      const database = new sqlite!.DatabaseSync(file);
+      database.exec("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)");
+      const insert = database.prepare("INSERT INTO steps VALUES (?, ?, ?)");
+      insert.run(0, 14, new Uint8Array([1]));
+      insert.run(1, 15, new Uint8Array([2]));
+      insert.run(2, 17, new TextEncoder().encode("boom"));
+      database.close();
 
-    expect(reader!.lastIndex(file)).toBe(2);
-    const step = reader!.lastStepAfter(file, 0);
-    expect(step?.index).toBe(2);
-    expect(step?.type).toBe(17);
-    expect(step?.reachedModel).toBe(true);
-    expect(new TextDecoder().decode(step!.payload!)).toBe("boom");
-    expect(reader!.lastStepAfter(file, 2)).toBeUndefined();
-    expect(reader!.lastIndex(join(root, "missing.db"))).toBeUndefined();
+      expect(reader!.lastIndex(file)).toEqual({ kind: "found", found: 2 });
+      const read = reader!.lastStepAfter(file, 0);
+      const step = read.kind === "found" ? read.found : undefined;
+      expect(step?.index).toBe(2);
+      expect(step?.type).toBe(17);
+      expect(step?.reachedModel).toBe(true);
+      expect(new TextDecoder().decode(step!.payload!)).toBe("boom");
+      expect(reader!.lastStepAfter(file, 2)).toEqual({ kind: "none" });
+      expect(reader!.lastIndex(join(root, "missing.db")).kind).toBe("failed");
 
-    const errors: Array<{ op: string; error: unknown }> = [];
-    const badFile = join(root, "corrupt.db");
-    writeFileSync(badFile, "not a sqlite file");
-    const reporting = await loadNodeSqliteStepReader({ onError: (op, error) => errors.push({ op, error }) });
-    expect(reporting!.lastIndex(badFile)).toBeUndefined();
-    expect(errors).toHaveLength(1);
-    expect(errors[0]!.op).toBe("lastIndex");
-  });
+      const badFile = join(root, "corrupt.db");
+      writeFileSync(badFile, "not a sqlite file");
+      expect(reader!.lastIndex(badFile)).toMatchObject({ kind: "failed", error: expect.any(Error) });
+      expect(reader!.lastStepAfter(badFile, 0)).toMatchObject({ kind: "failed", error: expect.any(Error) });
+    },
+  );
 
   // agy closes its log between writes, and SQLite then deletes the -wal and
   // -shm files. The system SQLite Bun uses on macOS (3.43) can't open such a
@@ -284,12 +311,16 @@ describe("loadNodeSqliteStepReader", async () => {
     const database = new sqlite!.DatabaseSync(file);
     database.exec("PRAGMA journal_mode = WAL");
     database.exec("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)");
-    database.prepare("INSERT INTO steps VALUES (?, ?, ?)").run(7, 17, new TextEncoder().encode("RESOURCE_EXHAUSTED (code 429): quota"));
+    database
+      .prepare("INSERT INTO steps VALUES (?, ?, ?)")
+      .run(7, 17, new TextEncoder().encode("RESOURCE_EXHAUSTED (code 429): quota"));
     database.close();
     expect(existsSync(`${file}-wal`)).toBe(false);
 
     // Bun opens lazily: the first statement is what fails.
-    const unopenable = () => { throw new Error("unable to open database file"); };
+    const unopenable = () => {
+      throw new Error("unable to open database file");
+    };
     const bunLike = {
       DatabaseSync: class {
         constructor(path: string, options: { readOnly: boolean }) {
@@ -300,15 +331,13 @@ describe("loadNodeSqliteStepReader", async () => {
         }
       },
     };
-    const errors: string[] = [];
-    const reader = nodeSqliteStepReader(bunLike as never, { onError: (op) => errors.push(op) });
-    expect(reader.lastIndex(file)).toBe(7);
-    expect(reader.lastStepAfter(file, 0)?.type).toBe(17);
-    expect(errors).toEqual([]);
+    const reader = nodeSqliteStepReader(bunLike as never);
+    expect(reader.lastIndex(file)).toEqual({ kind: "found", found: 7 });
+    expect(reader.lastStepAfter(file, 0)).toMatchObject({ kind: "found", found: { type: 17 } });
 
     // A log agy has yet to make stays unmade.
     const missing = join(root, "missing.db");
-    expect(reader.lastIndex(missing)).toBeUndefined();
+    expect(reader.lastIndex(missing).kind).toBe("failed");
     expect(existsSync(missing)).toBe(false);
   });
 });

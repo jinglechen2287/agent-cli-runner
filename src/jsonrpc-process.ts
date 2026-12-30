@@ -1,65 +1,25 @@
 /**
- * A newline-delimited JSON-RPC connection to one CLI process: requests,
- * notifications, server-initiated requests, and the process's lifecycle.
- * Shared by Codex's app-server and agy's ACP server; each provider runs its
- * own handshake on top.
+ * A CLI process that speaks newline-delimited JSON-RPC on stdio: its streams,
+ * its exit, and stopping it. The conversation itself is in jsonrpc-peer.ts.
+ * Shared by Codex's app-server and every ACP agent.
  */
-import { UnsupportedServerRequestError, MissingCliError, TimeoutError } from "./errors.js";
-import { createDeferred, isRecord, safeCallback } from "./internal.js";
-import {
-  createChunkDecoder,
-  createLineSplitter,
-  isMissingExecutable,
-  signalProcessTree,
-  spawnCli,
-  terminateTree,
-} from "./process.js";
+import { runnerFailure } from "./errors.js";
+import { createJsonRpcPeer, type JsonRpcPeer } from "./jsonrpc-peer.js";
+import { tellEach } from "./listeners.js";
+import { spawnCli, spawnFailure, superviseChild } from "./process.js";
 import type { AgentProvider } from "./providers.js";
+import { createChunkDecoder, createLineSplitter } from "./text-stream.js";
 import type { SpawnFn } from "./types.js";
 
-interface JsonRpcMessage {
-  id?: unknown;
-  method?: unknown;
-  params?: unknown;
-  result?: unknown;
-  error?: unknown;
-}
+export { JsonRpcError } from "./jsonrpc-peer.js";
+export type { JsonRpcServerRequest, JsonRpcServerRequestHandler } from "./jsonrpc-peer.js";
 
-interface PendingRequest {
-  resolve: (value: unknown) => void;
-  reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout> | undefined;
-}
-
-export interface JsonRpcServerRequest {
-  id: number | string;
-  method: string;
-  params: unknown;
-}
-
-export type JsonRpcServerRequestHandler = (
-  request: JsonRpcServerRequest,
-) => Promise<unknown> | unknown;
-
-export interface JsonRpcClient {
-  /** `timeoutMs` null sends the request with no timer at all (a request that
-   * stays open for a whole turn); undefined uses the client's default. */
-  request(
-    method: string,
-    params?: Record<string, unknown>,
-    timeoutMs?: number | null,
-  ): Promise<unknown>;
-  notify(method: string, params?: unknown): void;
-  onNotification(handler: (method: string, params: unknown) => void): () => void;
-  /** Register the single handler that answers server-initiated requests.
-   * Only one registration may be active at a time: a second call throws
-   * while the first is live, and the slot reopens once the returned
-   * disposer runs. */
-  onServerRequest(handler: JsonRpcServerRequestHandler): () => void;
+/** What a process's peer offers its user, and the process itself. */
+export interface JsonRpcClient extends Pick<
+  JsonRpcPeer,
+  "request" | "notify" | "onNotification" | "onServerRequest" | "onStdoutNonJson" | "onClose"
+> {
   onStderr(handler: (chunk: string) => void): () => void;
-  /** A stdout line that is not JSON, e.g. a sign-in link a CLI prints. */
-  onStdoutNonJson(handler: (line: string) => void): () => void;
-  onClose(handler: (error: Error) => void): () => void;
   close(): void;
 }
 
@@ -76,26 +36,42 @@ export interface StartJsonRpcProcessOptions {
   requestTimeoutMs?: number;
   /** Adds `"jsonrpc": "2.0"` to every outgoing message. */
   jsonrpcField?: boolean;
+  /** It may have started a daemon that others use too, which stopping it must leave. */
+  leavesDaemon?: boolean;
 }
 
-export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+/** How long a process whose input broke may take to be reported gone. */
+const STDIN_ERROR_GRACE_MS = 1_000;
 
-/** A JSON-RPC error object as an Error, keeping its `code` and `data`. */
-export function rpcError(value: unknown, fallback: string): Error {
-  if (!isRecord(value)) return new Error(fallback);
-  const message = typeof value.message === "string" ? value.message : fallback;
-  const error = new Error(message) as Error & { code?: unknown; data?: unknown };
-  if (value.code !== undefined) error.code = value.code;
-  if (value.data !== undefined) error.data = value.data;
-  return error;
+/** The process went away by itself. */
+export class ProcessExitedError extends Error {
+  override readonly name = "ProcessExitedError";
+  /** Undefined when a signal ended it. */
+  readonly exitCode: number | undefined;
+  constructor(message: string, exitCode: number | undefined) {
+    super(message);
+    this.exitCode = exitCode;
+  }
+}
+
+/** What a provider's error says of the process going away, whose own error is `cause`. */
+export function processExit(cause: Error): { code: "process_exited"; exitCode?: number; cause: Error } {
+  const exitCode = cause instanceof ProcessExitedError ? cause.exitCode : undefined;
+  return { code: "process_exited", ...(exitCode === undefined ? {} : { exitCode }), cause };
+}
+
+export interface JsonRpcConnection {
+  client: JsonRpcClient;
+  /** Settles once the process has exited or, after `close()`, once termination gave up waiting. */
+  whenExited: Promise<void>;
+  /** Stop the process, and wait until it is gone: its folder can't go before it on Windows. */
+  stop(): Promise<void>;
 }
 
 /** Spawn a CLI that speaks JSON-RPC on stdio. `whenExited` settles once the
  * process has exited or, after `close()`, once termination gave up waiting:
  * the same promise for the life of the client. */
-export function startJsonRpcProcess(
-  options: StartJsonRpcProcessOptions,
-): { client: JsonRpcClient; whenExited: Promise<void> } {
+export function startJsonRpcProcess(options: StartJsonRpcProcessOptions): JsonRpcConnection {
   const { label } = options;
   const child = spawnCli({
     cli: options.cli,
@@ -106,192 +82,92 @@ export function startJsonRpcProcess(
     env: options.env,
   });
 
-  const pending = new Map<number, PendingRequest>();
-  const notificationHandlers = new Set<(method: string, params: unknown) => void>();
-  // Exactly one handler can answer a server request; registering a second one
-  // while the first is live throws rather than silently ignoring it. Each
-  // registration gets its own token so a stale disposer (from a disposed
-  // registration of the same handler instance) can never clear a newer one.
-  let serverRequestRegistration: { handler: JsonRpcServerRequestHandler } | undefined;
   const stderrHandlers = new Set<(chunk: string) => void>();
-  const nonJsonHandlers = new Set<(line: string) => void>();
-  const closeHandlers = new Set<(error: Error) => void>();
-  const timeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-  let nextId = 1;
   let closed = false;
-  let closeError: Error | undefined;
-  let terminationRequested = false;
   let stderr = "";
-  /** Settled by the process closing or, once close() has asked it to go, by
-   * termination giving up on it. Settled before that only by a real close. */
-  const whenExited = createDeferred();
-
-  const send = (message: Record<string, unknown>): void => {
-    if (closed) return;
-    const framed = options.jsonrpcField ? { jsonrpc: "2.0", ...message } : message;
-    child.stdin?.write(`${JSON.stringify(framed)}\n`);
+  const peer = createJsonRpcPeer({
+    label,
+    requestTimeoutMs: options.requestTimeoutMs,
+    jsonrpcField: options.jsonrpcField,
+    write: (line) => void child.stdin?.write(`${line}\n`),
+    onHandlerError: (what, error) => giveUp(runnerFailure(options.cli, what, error)),
+  });
+  const supervisor = superviseChild(child, {
+    unref: true,
+    leavesDaemon: options.leavesDaemon ?? false,
+    onOutputError: peer.end,
+  });
+  /** End a conversation that can't go on, and the process, which lives on. */
+  const giveUp = (error: Error): void => {
+    supervisor.stop();
+    peer.end(error);
   };
-
-  const rejectPending = (error: Error): void => {
-    for (const request of pending.values()) {
-      clearTimeout(request.timer);
-      request.reject(error);
-    }
-    pending.clear();
-  };
-
-  const fail = (error: Error): void => {
-    if (closed) return;
-    closed = true;
-    closeError = error;
-    rejectPending(error);
-    for (const handler of closeHandlers) safeCallback(() => handler(error));
-  };
-
-  const respondToServerRequest = async (message: JsonRpcMessage): Promise<void> => {
-    const id = message.id;
-    const method = message.method;
-    if ((typeof id !== "number" && typeof id !== "string") || typeof method !== "string") return;
-    const handler = serverRequestRegistration?.handler;
-    if (!handler) {
-      send({
-        id,
-        error: { code: -32601, message: `Unsupported server request: ${method}` },
-      });
-      return;
-    }
-    try {
-      const result = await handler({ id, method, params: message.params });
-      send({ id, result: result ?? null });
-    } catch (error) {
-      if (error instanceof UnsupportedServerRequestError) {
-        send({ id, error: { code: -32601, message: error.message } });
-        return;
-      }
-      send({
-        id,
-        error: {
-          code: -32603,
-          message: error instanceof Error ? error.message : "Server request handler failed",
-        },
-      });
-    }
-  };
-
-  const handleLine = (line: string): void => {
-    let message: JsonRpcMessage;
-    try {
-      message = JSON.parse(line) as JsonRpcMessage;
-    } catch {
-      if (line.trim()) for (const handler of nonJsonHandlers) safeCallback(() => handler(line));
-      return;
-    }
-    if (!isRecord(message)) return;
-
-    if (typeof message.method === "string" && message.id !== undefined) {
-      void respondToServerRequest(message);
-      return;
-    }
-    if (typeof message.method === "string") {
-      for (const handler of notificationHandlers) {
-        safeCallback(() => handler(message.method as string, message.params));
-      }
-      return;
-    }
-    if (typeof message.id !== "number") return;
-    const request = pending.get(message.id);
-    if (!request) return;
-    pending.delete(message.id);
-    clearTimeout(request.timer);
-    if (message.error !== undefined) {
-      request.reject(rpcError(message.error, `${label} request failed`));
-    } else {
-      request.resolve(message.result);
-    }
-  };
-
-  const splitter = createLineSplitter(handleLine);
+  // The line may have been an answer that a request without a timer waits for.
+  const splitter = createLineSplitter(peer.receive, { onTooLong: giveUp });
   child.stdout?.on("data", (chunk: Buffer | string) => splitter.push(chunk));
   const stderrDecoder = createChunkDecoder((text) => {
     stderr = (stderr + text).slice(-4_000);
-    for (const handler of stderrHandlers) safeCallback(() => handler(text));
+    tellEach(stderrHandlers, (handler) => {
+      try {
+        handler(text);
+      } catch (error) {
+        giveUp(runnerFailure(options.cli, "stderr", error));
+      }
+    });
   });
   child.stderr?.on("data", (chunk: Buffer | string) => stderrDecoder.push(chunk));
-  child.stdin?.on("error", (error: Error) => fail(error));
-  child.stdout?.on("error", (error: Error) => fail(error));
-  child.stderr?.on("error", (error: Error) => fail(error));
-  child.on("error", (error: Error) => {
-    fail(isMissingExecutable(error) ? new MissingCliError(options.cli) : error);
+  let inputBroke: ReturnType<typeof setTimeout> | undefined;
+  child.stdin?.on("error", (error: Error) => {
+    // Its input breaks a moment before a process that died is reported gone,
+    // with the exit code and stderr that say why. One that lives on is of no
+    // use any more.
+    inputBroke ??= setTimeout(() => giveUp(error), STDIN_ERROR_GRACE_MS);
+    inputBroke.unref?.();
   });
-  child.on("close", (code) => {
-    whenExited.resolve();
+  const whenExited = supervisor.ended.then((end) => {
+    clearTimeout(inputBroke);
+    if (end.kind === "failed") {
+      const failure = spawnFailure(end.error, options.cli, options.cwd);
+      peer.end(failure instanceof Error ? failure : end.error);
+      return;
+    }
     splitter.flush();
     stderrDecoder.flush();
+    const code = end.kind === "exited" ? end.code : null;
     const detail = stderr.trim();
-    fail(new Error(
-      `${label} exited${code === null ? "" : ` with code ${code}`}${detail ? `: ${detail}` : ""}`,
-    ));
+    peer.end(
+      new ProcessExitedError(
+        `${label} exited${typeof code === "number" ? ` with code ${code}` : ""}${detail ? `: ${detail}` : ""}`,
+        code ?? undefined,
+      ),
+    );
   });
 
   const client: JsonRpcClient = {
-    request(method, params = {}, requestTimeoutMs) {
-      if (closed) return Promise.reject(new Error(`${label} is closed`));
-      const id = nextId++;
-      return new Promise<unknown>((resolve, reject) => {
-        const limit = requestTimeoutMs === undefined ? timeoutMs : requestTimeoutMs;
-        const timer = limit === null
-          ? undefined
-          : setTimeout(() => {
-              pending.delete(id);
-              reject(new TimeoutError(`${label} request timed out: ${method}`));
-            }, limit);
-        pending.set(id, { resolve, reject, timer });
-        send({ id, method, params });
-      });
-    },
-    notify(method, params) {
-      send({ method, params: params ?? {} });
-    },
-    onNotification(handler) {
-      notificationHandlers.add(handler);
-      return () => notificationHandlers.delete(handler);
-    },
-    onServerRequest(handler) {
-      if (serverRequestRegistration) {
-        throw new Error(
-          `${label} client already has a server request handler — remove it first`,
-        );
-      }
-      const registration = { handler };
-      serverRequestRegistration = registration;
-      return () => {
-        if (serverRequestRegistration === registration) serverRequestRegistration = undefined;
-      };
-    },
+    request: peer.request,
+    notify: peer.notify,
+    onNotification: peer.onNotification,
+    onServerRequest: peer.onServerRequest,
+    onStdoutNonJson: peer.onStdoutNonJson,
+    onClose: peer.onClose,
     onStderr(handler) {
       stderrHandlers.add(handler);
       return () => stderrHandlers.delete(handler);
     },
-    onStdoutNonJson(handler) {
-      nonJsonHandlers.add(handler);
-      return () => nonJsonHandlers.delete(handler);
-    },
-    onClose(handler) {
-      if (closed) {
-        safeCallback(() => handler(closeError ?? new Error(`${label} is closed`)));
-        return () => {};
-      }
-      closeHandlers.add(handler);
-      return () => closeHandlers.delete(handler);
-    },
     close() {
-      if (terminationRequested || whenExited.settled) return;
-      terminationRequested = true;
-      if (!closed) fail(new Error(`${label} was closed`));
-      void terminateTree((signal) => signalProcessTree(child, signal), whenExited, { unref: true })
-        .then(whenExited.resolve);
+      if (closed || supervisor.over) return;
+      closed = true;
+      peer.end(new Error(`${label} was closed`));
+      supervisor.stop();
     },
   };
 
-  return { client, whenExited: whenExited.promise };
+  return {
+    client,
+    whenExited,
+    stop() {
+      client.close();
+      return whenExited;
+    },
+  };
 }

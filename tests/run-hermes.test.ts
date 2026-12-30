@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runHermes } from "../src/run-hermes.js";
+import { runHermes } from "../src/hermes/one-shot.js";
 import { answer, fakeHermes, SESSION } from "./helpers/fake-hermes.js";
 
 describe("runHermes", () => {
@@ -14,7 +14,9 @@ describe("runHermes", () => {
     // A gateway that never finishes opening the session.
     const hermes = fakeHermes({ onRequest: (message) => message.method === "session/new" });
     const { TimeoutError } = await import("../src/errors.js");
-    await expect(runHermes({ prompt: "hi", cwd: "/tmp", spawnFn: hermes.spawnFn, env: {}, timeoutMs: 30 })).rejects.toBeInstanceOf(TimeoutError);
+    await expect(
+      runHermes({ prompt: "hi", cwd: "/tmp", spawnFn: hermes.spawnFn, env: {}, timeoutMs: 30 }),
+    ).rejects.toBeInstanceOf(TimeoutError);
   });
 
   it("answers approvals with the session's callback", async () => {
@@ -23,7 +25,10 @@ describe("runHermes", () => {
         fake.ask("perm-1", "session/request_permission", {
           sessionId: SESSION,
           toolCall: { toolCallId: "perm-check-1", title: "recursive delete: rm -rf x", kind: "execute" },
-          options: [{ optionId: "allow_once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+          options: [
+            { optionId: "allow_once", kind: "allow_once" },
+            { optionId: "deny", kind: "reject_once" },
+          ],
         });
         setTimeout(() => answer("ok")(message, fake), 5);
       },
@@ -45,7 +50,11 @@ describe("runHermes", () => {
   it("forwards onThinkingDelta to the session turn", async () => {
     const hermes = fakeHermes({
       onPrompt: (message, fake) => {
-        fake.update({ content: { text: "pondering", type: "text" }, messageId: "m1", sessionUpdate: "agent_thought_chunk" });
+        fake.update({
+          content: { text: "pondering", type: "text" },
+          messageId: "m1",
+          sessionUpdate: "agent_thought_chunk",
+        });
         answer("hi")(message, fake);
       },
     });

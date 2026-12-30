@@ -3,6 +3,12 @@ import { contextWindowForModel, KNOWN_CONTEXT_WINDOWS } from "../src/index.js";
 import { tokenUsage, type TokenUsage } from "../src/usage.js";
 
 describe("contextWindowForModel", () => {
+  it("goes by the model behind Hermes's provider prefix, and leaves a version's colon alone", () => {
+    expect(contextWindowForModel("openai-codex:gpt-5.4")).toBe(contextWindowForModel("gpt-5.4"));
+    expect(contextWindowForModel("openrouter:openai/gpt-5.4")).toBe(contextWindowForModel("gpt-5.4"));
+    expect(contextWindowForModel("anthropic.claude-opus-4-7-v1:0")).toBe(contextWindowForModel("claude-opus-4-7"));
+  });
+
   it("returns undefined for a missing or empty model", () => {
     expect(contextWindowForModel(undefined)).toBeUndefined();
     expect(contextWindowForModel("")).toBeUndefined();
@@ -85,7 +91,11 @@ describe("tokenUsage", () => {
   const counts = { contextTokens: 10, inputTokens: 4, cachedInputTokens: 6, outputTokens: 2 };
 
   it("carries the model and window when they are known", () => {
-    expect(tokenUsage(counts, "gpt-5.5", 272_000)).toStrictEqual({ ...counts, model: "gpt-5.5", contextWindow: 272_000 });
+    expect(tokenUsage(counts, "gpt-5.5", 272_000)).toStrictEqual({
+      ...counts,
+      model: "gpt-5.5",
+      contextWindow: 272_000,
+    });
   });
 
   it("takes only the counts from a snapshot it is handed", () => {
@@ -104,5 +114,7 @@ describe("contextWindowForModel with an OpenCode provider prefix", () => {
     expect(contextWindowForModel("openai/gpt-5.5")).toBe(272_000);
     expect(contextWindowForModel("anthropic/claude-sonnet-5")).toBe(1_000_000);
     expect(contextWindowForModel("opencode/big-pickle")).toBeUndefined();
+    expect(contextWindowForModel("openrouter/openai/gpt-5.5")).toBe(272_000);
+    expect(contextWindowForModel("openrouter/anthropic/claude-opus-4-5")).toBe(200_000);
   });
 });

@@ -1,4 +1,5 @@
-import type { SpawnOptions } from "node:child_process";
+import { resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import { MissingCliError, runAgy } from "../src/index.js";
 import { answer, fakeAgy, SESSION } from "./helpers/fake-agy.js";
@@ -14,10 +15,19 @@ describe("runAgy", () => {
       stepReader: null,
       onSessionId: (id) => ids.push(id),
     });
-    expect(result).toMatchObject({ text: "done", exitCode: 0, sessionId: SESSION, usage: { contextTokens: 42, contextWindow: 1_048_576 } });
+    expect(result).toMatchObject({
+      text: "done",
+      exitCode: 0,
+      sessionId: SESSION,
+      usage: { contextTokens: 42, contextWindow: 1_048_576 },
+    });
     expect(ids).toEqual([SESSION]);
     expect(agy.requests.map((message) => message.method).filter(Boolean)).toEqual([
-      "initialize", "authenticate", "session/new", "session/prompt", "session/close",
+      "initialize",
+      "authenticate",
+      "session/new",
+      "session/prompt",
+      "session/close",
     ]);
     expect(agy.child.kill).toHaveBeenCalled();
   });
@@ -44,8 +54,10 @@ describe("runAgy", () => {
     const enoent = Object.assign(new Error("spawn agy ENOENT"), { code: "ENOENT" });
     const error = await runAgy({
       prompt: "x",
-      cwd: "/tmp/project",
-      spawnFn: (() => { throw enoent; }) as never,
+      cwd: tmpdir(),
+      spawnFn: () => {
+        throw enoent;
+      },
     }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(MissingCliError);
     expect((error as MissingCliError).cli).toBe("agy");
@@ -53,7 +65,6 @@ describe("runAgy", () => {
 
   it("gives agy its own environment and data-dir flags", async () => {
     const agy = fakeAgy({ onPrompt: answer("ok") });
-    let launched: { command: string; args: readonly string[]; env: NodeJS.ProcessEnv } | undefined;
     const result = await runAgy({
       prompt: "x",
       cwd: "/tmp/project",
@@ -61,69 +72,60 @@ describe("runAgy", () => {
       geminiDir: "/profiles/one",
       appDataDir: "antigravity-acp",
       stepReader: null,
-      spawnFn: ((command: string, args: readonly string[], options: SpawnOptions) => {
-        launched = { command, args, env: options.env ?? {} };
-        return agy.child as never;
-      }) as never,
+      spawnFn: agy.spawnFn,
     });
     expect(result.text).toBe("ok");
-    expect(launched?.args).toEqual(["acp", "--gemini-dir", "/profiles/one", "--app-data-dir", "antigravity-acp"]);
-    expect(launched?.env).not.toHaveProperty("ANTIGRAVITY_CONVERSATION_ID");
-    expect(launched?.env).toMatchObject({
+    expect(agy.launch?.args).toEqual([
+      "acp",
+      "--gemini-dir",
+      resolve("/profiles/one"),
+      "--app-data-dir",
+      "antigravity-acp",
+    ]);
+    expect(agy.launch?.env).not.toHaveProperty("ANTIGRAVITY_CONVERSATION_ID");
+    expect(agy.launch?.env).toMatchObject({
       PATH: "/usr/bin",
       AGY_CLI_DISABLE_AUTO_UPDATE: "1",
-      GEMINI_HOME: "/profiles/one",
+      GEMINI_HOME: resolve("/profiles/one"),
       // agy 1.5.20 opens its sign-in page itself rather than through BROWSER, unless it thinks it is in an SSH session.
       SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 22",
     });
-    expect(String(launched?.env.BROWSER)).toContain("-e");
+    expect(String(agy.launch?.env.BROWSER)).toContain("-e");
   });
 
   it("keeps the SSH session a caller is really in", async () => {
     const agy = fakeAgy({ onPrompt: answer("ok") });
-    let env: NodeJS.ProcessEnv | undefined;
     await runAgy({
       prompt: "x",
       cwd: "/tmp/project",
       env: { PATH: "/usr/bin", SSH_CONNECTION: "10.0.0.5 51234 10.0.0.9 22" },
       stepReader: null,
-      spawnFn: ((_command: string, _args: readonly string[], options: SpawnOptions) => {
-        env = options.env;
-        return agy.child as never;
-      }) as never,
+      spawnFn: agy.spawnFn,
     });
-    expect(env?.SSH_CONNECTION).toBe("10.0.0.5 51234 10.0.0.9 22");
+    expect(agy.launch?.env.SSH_CONNECTION).toBe("10.0.0.5 51234 10.0.0.9 22");
   });
 
   it("fills in an empty SSH_CONNECTION, which agy wouldn't read as a session", async () => {
     const agy = fakeAgy({ onPrompt: answer("ok") });
-    let env: NodeJS.ProcessEnv | undefined;
     await runAgy({
       prompt: "x",
       cwd: "/tmp/project",
       env: { PATH: "/usr/bin", SSH_CONNECTION: "" },
       stepReader: null,
-      spawnFn: ((_command: string, _args: readonly string[], options: SpawnOptions) => {
-        env = options.env;
-        return agy.child as never;
-      }) as never,
+      spawnFn: agy.spawnFn,
     });
-    expect(env?.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 22");
+    expect(agy.launch?.env.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 22");
   });
 
   it("asks agy itself to skip approvals, which its subagents never send over ACP", async () => {
     const agy = fakeAgy({ onPrompt: answer("ok") });
-    let args: readonly string[] | undefined;
     await runAgy({
       prompt: "x",
       cwd: "/tmp/project",
       dangerouslySkipPermissions: true,
       stepReader: null,
-      spawnFn: ((_command: string, launched: readonly string[]) => {
-        args = launched;
-        return agy.child as never;
-      }) as never,
+      spawnFn: agy.spawnFn,
     });
-    expect(args).toEqual(["acp", "--dangerously-skip-permissions"]);
+    expect(agy.launch?.args).toEqual(["acp", "--dangerously-skip-permissions"]);
   });
 });

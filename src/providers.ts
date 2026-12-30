@@ -10,16 +10,22 @@ export type AgentProvider = "claude" | "codex" | "agy" | "opencode" | "hermes" |
 export interface ProviderCapabilities {
   /** A turn can run on a chosen service tier (`serviceTier`). */
   serviceTiers: boolean;
+  /** A session takes one turn after another; otherwise each opens its own. */
+  multiTurn: boolean;
+  /** A session can hand more input to a running turn (`steer()`). */
+  steering: boolean;
+  /** A session can compact its conversation when asked (`compact()`). */
+  compaction: boolean;
   /** `compact()` takes focus instructions for the summary. */
   compactionFocus: boolean;
   /** A run can be a throwaway fork of a session (`forkSessionId`). */
   sideFork: boolean;
   /** A session can be copied into a new one that carries on
-   * (`forkClaudeSession` / `forkCodexThread` / `forkOpencodeSession` /
-   * `forkHermesSession`). */
+   * (`forkClaudeSession`, `forkCodexThread`, `forkAgySession`,
+   * `forkOpencodeSession` or `forkHermesSession`). */
   lastingFork: boolean;
-  /** A saved session can be deleted (`deleteClaudeSession` /
-   * `deleteOpencodeSession` / `deleteHermesSession`). */
+  /** A saved session can be deleted (`deleteClaudeSession`,
+   * `deleteAgySession`, `deleteOpencodeSession` or `deleteHermesSession`). */
   deleteSession: boolean;
   /** `onMcpStatus` fires (on long-lived sessions). */
   mcpStatus: boolean;
@@ -35,99 +41,115 @@ export interface ProviderCapabilities {
   readOnlyTurns: boolean;
   /** Prompts can carry local images (`imagePaths`). */
   images: boolean;
-  /** A failed turn rejects with a ProviderTurnError ("rejects") or resolves
-   * with exitCode 1 ("resolves"). */
-  failedTurn: "rejects" | "resolves";
+  /** A turn can take a `model` and an `effort` of its own. */
+  turnSettings: boolean;
 }
 
 function frozen(capabilities: ProviderCapabilities): Readonly<ProviderCapabilities> {
   return Object.freeze(capabilities);
 }
 
-export const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCapabilities>>> =
-  Object.freeze({
-    claude: frozen({
-      serviceTiers: false,
-      compactionFocus: true,
-      sideFork: true,
-      lastingFork: true,
-      deleteSession: true,
-      mcpStatus: true,
-      mcpElicitation: true,
-      toolHooks: true,
-      permissionCallback: false,
-      readOnlyTurns: true,
-      images: false,
-      failedTurn: "resolves",
-    }),
-    codex: frozen({
-      serviceTiers: true,
-      compactionFocus: false,
-      sideFork: true,
-      lastingFork: true,
-      deleteSession: false,
-      mcpStatus: true,
-      mcpElicitation: true,
-      toolHooks: false,
-      permissionCallback: false,
-      readOnlyTurns: true,
-      images: true,
-      failedTurn: "rejects",
-    }),
-    grok: frozen({
-      serviceTiers: false,
-      compactionFocus: false,
-      sideFork: false,
-      lastingFork: false,
-      deleteSession: false,
-      mcpStatus: false,
-      mcpElicitation: false,
-      toolHooks: false,
-      permissionCallback: true,
-      readOnlyTurns: false,
-      images: false,
-      failedTurn: "rejects",
-    }),
-    agy: frozen({
-      serviceTiers: false,
-      compactionFocus: true,
-      sideFork: true,
-      lastingFork: true,
-      deleteSession: true,
-      mcpStatus: false,
-      mcpElicitation: false,
-      toolHooks: false,
-      permissionCallback: true,
-      readOnlyTurns: false,
-      images: true,
-      failedTurn: "rejects",
-    }),
-    opencode: frozen({
-      serviceTiers: false,
-      compactionFocus: false,
-      sideFork: true,
-      lastingFork: true,
-      deleteSession: true,
-      mcpStatus: false,
-      mcpElicitation: false,
-      toolHooks: false,
-      permissionCallback: true,
-      readOnlyTurns: true,
-      images: true,
-      failedTurn: "rejects",
-    }),
-    hermes: frozen({
-      serviceTiers: true,
-      compactionFocus: true,
-      sideFork: true,
-      lastingFork: true,
-      deleteSession: true,
-      mcpStatus: false,
-      mcpElicitation: true,
-      toolHooks: false,
-      permissionCallback: true,
-      readOnlyTurns: false,
-      images: true,
-      failedTurn: "rejects",
-    }),
-  });
+export const PROVIDER_CAPABILITIES: Readonly<Record<AgentProvider, Readonly<ProviderCapabilities>>> = Object.freeze({
+  claude: frozen({
+    serviceTiers: false,
+    multiTurn: true,
+    steering: true,
+    compaction: true,
+    compactionFocus: true,
+    sideFork: true,
+    lastingFork: true,
+    deleteSession: true,
+    mcpStatus: true,
+    mcpElicitation: true,
+    toolHooks: true,
+    permissionCallback: false,
+    readOnlyTurns: true,
+    images: false,
+    turnSettings: false,
+  }),
+  codex: frozen({
+    serviceTiers: true,
+    multiTurn: true,
+    steering: true,
+    compaction: true,
+    compactionFocus: false,
+    sideFork: true,
+    lastingFork: true,
+    deleteSession: false,
+    mcpStatus: true,
+    mcpElicitation: true,
+    toolHooks: false,
+    permissionCallback: false,
+    readOnlyTurns: true,
+    images: true,
+    turnSettings: true,
+  }),
+  grok: frozen({
+    serviceTiers: false,
+    multiTurn: false,
+    steering: false,
+    compaction: false,
+    compactionFocus: false,
+    sideFork: false,
+    lastingFork: false,
+    deleteSession: false,
+    mcpStatus: false,
+    mcpElicitation: false,
+    toolHooks: false,
+    permissionCallback: true,
+    readOnlyTurns: false,
+    images: false,
+    turnSettings: false,
+  }),
+  agy: frozen({
+    serviceTiers: false,
+    multiTurn: true,
+    steering: true,
+    compaction: true,
+    compactionFocus: true,
+    sideFork: true,
+    lastingFork: true,
+    deleteSession: true,
+    mcpStatus: false,
+    mcpElicitation: false,
+    toolHooks: false,
+    permissionCallback: true,
+    readOnlyTurns: false,
+    images: true,
+    turnSettings: true,
+  }),
+  opencode: frozen({
+    serviceTiers: false,
+    multiTurn: true,
+    steering: true,
+    compaction: true,
+    compactionFocus: false,
+    sideFork: true,
+    lastingFork: true,
+    deleteSession: true,
+    mcpStatus: false,
+    mcpElicitation: false,
+    toolHooks: false,
+    permissionCallback: true,
+    readOnlyTurns: true,
+    images: true,
+    turnSettings: true,
+  }),
+  hermes: frozen({
+    serviceTiers: true,
+    multiTurn: true,
+    steering: true,
+    compaction: true,
+    compactionFocus: true,
+    sideFork: true,
+    lastingFork: true,
+    deleteSession: true,
+    mcpStatus: false,
+    mcpElicitation: true,
+    toolHooks: false,
+    permissionCallback: true,
+    readOnlyTurns: false,
+    images: true,
+    turnSettings: true,
+  }),
+});

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { ACP_CANCELLED, askAcpPermission, acpSelected } from "../src/acp-permission.js";
-import { permissionOptions } from "../src/acp-items.js";
+import {
+  ACP_CANCELLED,
+  askAcpPermission,
+  permissionVerdict,
+  acpSelected,
+  permissionOptions,
+} from "../src/acp/permission.js";
 
 const choices = permissionOptions([
   { optionId: "once", kind: "allow_once", name: "Allow once" },
@@ -40,18 +45,32 @@ describe("askAcpPermission", () => {
     });
   });
 
-  it("cancels for \"cancel\", an unknown option, or a turn that ended first", async () => {
+  it('cancels for "cancel", an unknown option, or a turn that ended first', async () => {
     const ended = new AbortController();
-    expect(await askAcpPermission({ kind: "approval", toolCall, choices, ended: ended.signal, callback: async () => "cancel" }))
-      .toEqual(ACP_CANCELLED);
-    expect(await askAcpPermission({ kind: "approval", toolCall, choices, ended: ended.signal, callback: async () => "nope" }))
-      .toEqual(ACP_CANCELLED);
+    expect(
+      await askAcpPermission({
+        kind: "approval",
+        toolCall,
+        choices,
+        ended: ended.signal,
+        callback: async () => "cancel",
+      }),
+    ).toEqual(ACP_CANCELLED);
+    expect(
+      await askAcpPermission({
+        kind: "approval",
+        toolCall,
+        choices,
+        ended: ended.signal,
+        callback: async () => "nope",
+      }),
+    ).toEqual(ACP_CANCELLED);
     const late = askAcpPermission({
       kind: "approval",
       toolCall,
       choices,
       ended: ended.signal,
-      callback: () => new Promise<string>((resolve) => setTimeout(() => resolve("once"), 50)),
+      callback: () => new Promise<string>(() => {}),
     });
     ended.abort();
     expect(await late).toEqual(ACP_CANCELLED);
@@ -61,8 +80,28 @@ describe("askAcpPermission", () => {
     const ended = new AbortController();
     ended.abort();
     expect(await askAcpPermission({ kind: "approval", toolCall, choices, ended: ended.signal })).toEqual(ACP_CANCELLED);
-    expect(await askAcpPermission({ kind: "approval", toolCall, choices, ended: ended.signal, callback: async () => "once" }))
-      .toEqual(ACP_CANCELLED);
+    expect(
+      await askAcpPermission({
+        kind: "approval",
+        toolCall,
+        choices,
+        ended: ended.signal,
+        callback: async () => "once",
+      }),
+    ).toEqual(ACP_CANCELLED);
+  });
+
+  it("is cancelled by any of several signals", async () => {
+    const withdrawn = new AbortController();
+    const answer = askAcpPermission({
+      kind: "approval",
+      toolCall,
+      choices,
+      ended: [new AbortController().signal, withdrawn.signal],
+      callback: () => new Promise<string>(() => {}),
+    });
+    withdrawn.abort();
+    expect(await answer).toEqual(ACP_CANCELLED);
   });
 
   it("rejects when the callback throws", async () => {
@@ -76,5 +115,24 @@ describe("askAcpPermission", () => {
       },
     });
     expect(answer).toEqual(acpSelected("reject"));
+  });
+});
+
+describe("permissionVerdict", () => {
+  const plain = { kind: "approval", foreign: false, isolated: false, stopped: false, allowAll: false } as const;
+
+  it.each([
+    [{}, "ask"],
+    [{ allowAll: true }, "allow"],
+    // Allowing everything is for tool calls: a question is the user's to answer.
+    [{ allowAll: true, kind: "question" }, "ask"],
+    [{ foreign: true }, "refuse"],
+    [{ isolated: true }, "refuse"],
+    [{ stopped: true }, "refuse"],
+    [{ allowAll: true, foreign: true }, "refuse"],
+    [{ allowAll: true, isolated: true }, "refuse"],
+    [{ allowAll: true, stopped: true }, "refuse"],
+  ] as const)("%j is answered with %s", (given, verdict) => {
+    expect(permissionVerdict({ ...plain, ...given })).toBe(verdict);
   });
 });

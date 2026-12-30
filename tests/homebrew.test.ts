@@ -5,7 +5,7 @@ import {
   homebrewCaskAt,
   homebrewFormulaApiUrl,
   homebrewFormulaAt,
-} from "../src/homebrew.js";
+} from "../src/updates/homebrew.js";
 
 describe("homebrewCaskAt", () => {
   it("reads the cask and the brew of an Apple silicon prefix", () => {
@@ -16,7 +16,9 @@ describe("homebrewCaskAt", () => {
   });
 
   it("reads an Intel prefix, where bin/brew is a symlink into the Homebrew repository", () => {
-    expect(homebrewCaskAt("/usr/local/Caskroom/antigravity-cli/1.5.14,5302690847260672/.homebrew-command-wrappers/agy")).toEqual({
+    expect(
+      homebrewCaskAt("/usr/local/Caskroom/antigravity-cli/1.5.14,5302690847260672/.homebrew-command-wrappers/agy"),
+    ).toEqual({
       cask: "antigravity-cli",
       brew: "/usr/local/bin/brew",
     });
@@ -38,8 +40,9 @@ describe("homebrewFormulaAt", () => {
       formula: "opencode",
       brew: "/opt/homebrew/bin/brew",
     });
-    expect(homebrewFormulaAt("/home/linuxbrew/.linuxbrew/Cellar/opencode/2.4.1/libexec/opencode")?.brew)
-      .toBe("/home/linuxbrew/.linuxbrew/bin/brew");
+    expect(homebrewFormulaAt("/home/linuxbrew/.linuxbrew/Cellar/opencode/2.4.1/libexec/opencode")?.brew).toBe(
+      "/home/linuxbrew/.linuxbrew/bin/brew",
+    );
   });
 
   it("answers null outside any Cellar", () => {
@@ -63,13 +66,16 @@ describe("createBrewQueue", () => {
     const queue = createBrewQueue();
     const events: string[] = [];
     let finishFirst!: () => void;
-    const first = queue(() => new Promise<void>((resolve) => {
-      events.push("first started");
-      finishFirst = () => {
-        events.push("first finished");
-        resolve();
-      };
-    }));
+    const first = queue(
+      () =>
+        new Promise<void>((resolve) => {
+          events.push("first started");
+          finishFirst = () => {
+            events.push("first finished");
+            resolve();
+          };
+        }),
+    );
     const second = queue(async () => {
       events.push("second started");
       throw new Error("brew failed");

@@ -8,20 +8,22 @@ import {
   hermesUsageTotals,
   isPermissionCardId,
   NO_USAGE,
-} from "../src/hermes-items.js";
+} from "../src/hermes/items.js";
 
 describe("hermesToolName", () => {
   it("maps Hermes's own tools to the shared names, from the title before the colon", () => {
     expect(hermesToolName({ toolCallId: "1", title: "terminal: ls -la" })).toBe("Bash");
     expect(hermesToolName({ toolCallId: "2", title: "read_file: /tmp/a.txt" })).toBe("Read");
     expect(hermesToolName({ toolCallId: "3", title: "patch (replace): /tmp/a.txt" })).toBe("Edit");
-    expect(hermesToolName({ toolCallId: "4", title: "delegate_task: research" })).toBe("Task");
+    expect(hermesToolName({ toolCallId: "4", title: "delegate_task: research" })).toBe("Agent");
     expect(hermesToolName({ toolCallId: "5", title: "vision_analyze" })).toBe("vision_analyze");
   });
 
   it("names an editor MCP tool after the server the session passed", () => {
     const call = { toolCallId: "1", title: "mcp__editor_my_server_0a1b2c3d__show_screen: {}" };
     expect(hermesToolName(call, ["my-server"])).toBe("mcp__my-server__show_screen");
+    // One that could be read as another server's tool keeps Hermes's own name.
+    expect(hermesToolName(call, ["my__server"])).toBe("mcp__editor_my_server_0a1b2c3d__show_screen");
     expect(hermesToolName(call, ["other"])).toBe("mcp__editor_my_server_0a1b2c3d__show_screen");
   });
 
@@ -60,11 +62,33 @@ describe("Hermes tool events", () => {
   });
 
   it("collects the paths of locations and diffs, splitting a multi-file patch", () => {
-    expect(hermesPaths({
-      toolCallId: "edit-approval-1",
-      locations: [{ path: "/w/a.ts" }],
-      content: [{ type: "diff", path: "/w/b.ts,/w/c.ts", oldText: "", newText: "x" }],
-    })).toEqual(["/w/a.ts", "/w/b.ts", "/w/c.ts"]);
+    expect(
+      hermesPaths({
+        toolCallId: "edit-approval-1",
+        locations: [{ path: "/w/a.ts" }],
+        content: [{ type: "diff", path: "/w/b.ts,/w/c.ts", oldText: "", newText: "x" }],
+      }),
+    ).toEqual(["/w/a.ts", "/w/b.ts", "/w/c.ts"]);
+  });
+
+  it.each([
+    ["/w/a,b.ts", ["/w/a,b.ts"]],
+    ["/w/a,b.ts,/w/c.ts", ["/w/a,b.ts", "/w/c.ts"]],
+    ["C:\\w\\a,b.ts,C:\\w\\c.ts", ["C:\\w\\a,b.ts", "C:\\w\\c.ts"]],
+    ["a.ts,lib/b.ts", ["a.ts", "lib/b.ts"]],
+  ])("reads the files that a patch of %s names", (path, files) => {
+    expect(
+      hermesPaths({ toolCallId: "edit-approval-1", content: [{ type: "diff", path, oldText: "", newText: "x" }] }),
+    ).toEqual(files);
+  });
+
+  it("names every file of an edit", () => {
+    const edit = {
+      toolCallId: "tc-2",
+      title: "patch (replace): /w/a.ts",
+      locations: [{ path: "/w/a.ts" }, { path: "/w/b.ts" }],
+    };
+    expect(hermesToolUse(edit)).toMatchObject({ name: "Edit", filePaths: ["/w/a.ts", "/w/b.ts"] });
   });
 
   it("tells permission cards from tools", () => {

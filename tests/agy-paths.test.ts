@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { agyDataRoot, isAgyId, literalPath } from "../src/agy-paths.js";
+import { agyDataPlace, agyDataRoot, isAgyId, literalPath } from "../src/agy/paths.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -10,15 +10,28 @@ afterEach(() => {
 });
 
 describe("agyDataRoot", () => {
+  it("finds the home variables in any case on Windows, whose names have none", () => {
+    const root = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => agyDataRoot({ env, platform });
+    expect(root({ Gemini_Home: "/h", HOME: "/home/u" }, "win32")).toBe(resolve("/h", "antigravity-cli"));
+    expect(root({ UserProfile: "/users/u" }, "win32")).toBe(join("/users/u", ".gemini", "antigravity-cli"));
+    expect(root({ Gemini_Home: "/h", HOME: "/home/u" }, "linux")).toBe(join("/home/u", ".gemini", "antigravity-cli"));
+  });
+
   it("prefers geminiDir, then GEMINI_HOME, then HOME/.gemini", () => {
-    expect(agyDataRoot({ geminiDir: "/g", env: { GEMINI_HOME: "/h", HOME: "/home/u" } })).toBe(join("/g", "antigravity-cli"));
-    expect(agyDataRoot({ env: { GEMINI_HOME: "/h", HOME: "/home/u" } })).toBe(join("/h", "antigravity-cli"));
+    expect(agyDataRoot({ geminiDir: "/g", env: { GEMINI_HOME: "/h", HOME: "/home/u" } })).toBe(
+      join("/g", "antigravity-cli"),
+    );
+    expect(agyDataRoot({ env: { GEMINI_HOME: "/h", HOME: "/home/u" } })).toBe(resolve("/h", "antigravity-cli"));
     expect(agyDataRoot({ env: { HOME: "/home/u" } })).toBe(join("/home/u", ".gemini", "antigravity-cli"));
     expect(agyDataRoot({ env: { USERPROFILE: "C:/Users/u" } })).toBe(join("C:/Users/u", ".gemini", "antigravity-cli"));
   });
 
   it("joins appDataDir beneath the gemini dir", () => {
-    expect(agyDataRoot({ geminiDir: "/g", appDataDir: "antigravity-acp", env: {} })).toBe(join("/g", "antigravity-acp"));
+    // agy is told nothing of an empty one, so it uses its own.
+    expect(agyDataRoot({ geminiDir: "/g", appDataDir: "", env: {} })).toBe(agyDataRoot({ geminiDir: "/g", env: {} }));
+    expect(agyDataRoot({ geminiDir: "/g", appDataDir: "antigravity-acp", env: {} })).toBe(
+      join("/g", "antigravity-acp"),
+    );
   });
 });
 
@@ -50,4 +63,17 @@ describe("literalPath", () => {
     await expect(literalPath(root, ["..", "x"])).resolves.toBeUndefined();
     await expect(literalPath(root, ["brain/s1"])).resolves.toBeUndefined();
   });
+});
+
+it("keeps a relative GEMINI_HOME where it led when it was read, though this process moves to another folder", () => {
+  const before = process.cwd();
+  const elsewhere = mkdtempSync(join(tmpdir(), "agy-elsewhere-"));
+  const { data, root } = agyDataPlace({ env: { GEMINI_HOME: "accounts/work" } });
+  try {
+    process.chdir(elsewhere);
+    expect(agyDataPlace(data).root).toBe(root);
+  } finally {
+    process.chdir(before);
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
 });

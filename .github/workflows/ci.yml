@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        node: [20, 22]
+        node: [20, 22, 24]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,5 +36,23 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      # The same everywhere, so once is enough.
+      - name: Lint and check the format
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        run: pnpm lint && pnpm format:check
       - run: pnpm test
       - run: pnpm build
+      # Consumers pin this repository and import the committed dist/ as it is.
+      - name: Check that dist/ matches the source
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        run: git diff --exit-code -- dist/index.js dist/index.d.ts
+      - name: Import and typecheck the package as a consumer does
+        run: node scripts/check-consumer.mjs
+      # The oldest Node that package.json's `engines` promises, which Vitest can't run on.
+      - uses: actions/setup-node@v7
+        if: matrix.node == 20
+        with:
+          node-version: 18
+      - name: Import and typecheck the package on Node 18
+        if: matrix.node == 20
+        run: node scripts/check-consumer.mjs

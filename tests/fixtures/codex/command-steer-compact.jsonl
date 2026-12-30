@@ -1,0 +1,55 @@
+{"sent": {"id": 1, "method": "initialize", "params": {}}}
+{"id": 1, "result": {"userAgent": "agent_cli_runner/0.180.0"}}
+{"sent": {"method": "initialized", "params": {}}}
+{"sent": {"id": 2, "method": "thread/start", "params": {}}}
+{"id": 2, "result": {"thread": {"id": "thread-1"}, "model": "gpt-6.2-astra"}}
+{"sent": {"id": 3, "method": "turn/start", "params": {"effort": "low", "sandboxPolicy": {"type": "readOnly"}, "threadId": "thread-1", "input": [{"type": "text", "text": "Run a shell command that prints a.txt, then reply with the number in it."}]}}}
+{"method": "thread/started", "params": {"thread": {"id": "thread-1"}}}
+{"id": 3, "result": {"turn": {"status": "inProgress", "error": null, "itemsView": "notLoaded", "id": "turn-1", "items": []}}}
+{"method": "thread/status/changed", "params": {"threadId": "thread-1", "status": {"type": "active", "activeFlags": []}}}
+{"method": "turn/started", "params": {"threadId": "thread-1", "turn": {"status": "inProgress", "error": null, "itemsView": "notLoaded", "id": "turn-1", "items": []}}}
+{"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "userMessage", "id": "item-1", "content": [{"type": "text", "text": "Run a shell command that prints a.txt, then reply with the number in it."}]}}}
+{"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "userMessage", "id": "item-1", "content": [{"type": "text", "text": "Run a shell command that prints a.txt, then reply with the number in it."}]}}}
+{"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "agentMessage", "text": "", "phase": "commentary", "id": "msg-1"}}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "I"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "’ll"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": " print"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": " `"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "a"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": ".txt"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "`"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": " to"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": " read"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": " the"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": " number"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "."}}
+{"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "agentMessage", "text": "I’ll print `a.txt` to read the number.", "phase": "commentary", "id": "msg-1"}}}
+{"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "commandExecution", "command": "/bin/zsh -lc 'cat a.txt'", "cwd": "/tmp/project", "status": "inProgress", "aggregatedOutput": null, "exitCode": null, "source": "unifiedExecStartup", "id": "exec-1", "commandActions": [{"type": "read", "command": "cat a.txt", "name": "a.txt", "path": "/tmp/project/a.txt"}]}}}
+{"sent": {"id": 4, "method": "turn/steer", "params": {"threadId": "thread-1", "expectedTurnId": "turn-1", "input": [{"type": "text", "text": "Also end your reply with the word BANANA."}]}}}
+{"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "commandExecution", "command": "/bin/zsh -lc 'cat a.txt'", "cwd": "/tmp/project", "status": "completed", "aggregatedOutput": "The answer is 42.\n", "exitCode": 0, "source": "unifiedExecStartup", "id": "exec-1", "commandActions": [{"type": "read", "command": "cat a.txt", "name": "a.txt", "path": "/tmp/project/a.txt"}]}}}
+{"id": 4, "result": {"turnId": "turn-1"}}
+{"method": "thread/tokenUsage/updated", "params": {"threadId": "thread-1", "turnId": "turn-1", "tokenUsage": {"total": {"totalTokens": 14438, "inputTokens": 14396, "cachedInputTokens": 6144, "cacheWriteInputTokens": 0, "outputTokens": 42, "reasoningOutputTokens": 0}, "last": {"totalTokens": 14438, "inputTokens": 14396, "cachedInputTokens": 6144, "cacheWriteInputTokens": 0, "outputTokens": 42, "reasoningOutputTokens": 0}, "modelContextWindow": 828400}}}
+{"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "userMessage", "id": "item-2", "content": [{"type": "text", "text": "Also end your reply with the word BANANA."}]}}}
+{"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "userMessage", "id": "item-2", "content": [{"type": "text", "text": "Also end your reply with the word BANANA."}]}}}
+{"method": "thread/tokenUsage/updated", "params": {"threadId": "thread-1", "turnId": "turn-1", "tokenUsage": {"total": {"totalTokens": 28936, "inputTokens": 28876, "cachedInputTokens": 20537, "cacheWriteInputTokens": 0, "outputTokens": 60, "reasoningOutputTokens": 0}, "last": {"totalTokens": 14498, "inputTokens": 14480, "cachedInputTokens": 14393, "cacheWriteInputTokens": 0, "outputTokens": 18, "reasoningOutputTokens": 0}, "modelContextWindow": 828400}}}
+{"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "agentMessage", "text": "", "phase": "final_answer", "id": "msg-2"}}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-2", "delta": "42"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-2", "delta": " BAN"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-2", "delta": "ANA"}}
+{"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "agentMessage", "text": "42 BANANA", "phase": "final_answer", "id": "msg-2"}}}
+{"method": "thread/tokenUsage/updated", "params": {"threadId": "thread-1", "turnId": "turn-1", "tokenUsage": {"total": {"totalTokens": 43503, "inputTokens": 43436, "cachedInputTokens": 35014, "cacheWriteInputTokens": 0, "outputTokens": 67, "reasoningOutputTokens": 0}, "last": {"totalTokens": 14567, "inputTokens": 14560, "cachedInputTokens": 14477, "cacheWriteInputTokens": 0, "outputTokens": 7, "reasoningOutputTokens": 0}, "modelContextWindow": 828400}}}
+{"method": "thread/status/changed", "params": {"threadId": "thread-1", "status": {"type": "idle"}}}
+{"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"status": "completed", "error": null, "itemsView": "summary", "id": "turn-1", "items": [{"type": "agentMessage", "text": "42 BANANA", "phase": "final_answer", "id": "msg-2"}]}}}
+{"sent": {"id": 5, "method": "thread/compact/start", "params": {"threadId": "thread-1"}}}
+{"id": 5, "result": {}}
+{"method": "thread/status/changed", "params": {"threadId": "thread-1", "status": {"type": "active", "activeFlags": []}}}
+{"method": "turn/started", "params": {"threadId": "thread-1", "turn": {"status": "inProgress", "error": null, "itemsView": "notLoaded", "id": "turn-2", "items": []}}}
+{"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-2", "item": {"type": "contextCompaction", "id": "item-3"}}}
+{"method": "thread/tokenUsage/updated", "params": {"threadId": "thread-1", "turnId": "turn-2", "tokenUsage": {"total": {"totalTokens": 43503, "inputTokens": 43436, "cachedInputTokens": 35014, "cacheWriteInputTokens": 0, "outputTokens": 67, "reasoningOutputTokens": 0}, "last": {"totalTokens": 18243, "inputTokens": 0, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 0, "reasoningOutputTokens": 0}, "modelContextWindow": 828400}}}
+{"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-2", "item": {"type": "contextCompaction", "id": "item-3"}}}
+{"method": "thread/status/changed", "params": {"threadId": "thread-1", "status": {"type": "idle"}}}
+{"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"status": "completed", "error": null, "itemsView": "notLoaded", "id": "turn-2", "items": []}}}
+{"sent": {"id": 6, "method": "thread/archive", "params": {"threadId": "thread-1"}}}
+{"method": "thread/status/changed", "params": {"threadId": "thread-1", "status": {"type": "notLoaded"}}}
+{"id": 6, "result": {}}
+{"method": "thread/archived", "params": {"threadId": "thread-1"}}

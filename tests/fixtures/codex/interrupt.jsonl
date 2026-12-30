@@ -1,0 +1,43 @@
+{"sent": {"id": 1, "method": "initialize", "params": {}}}
+{"id": 1, "result": {"userAgent": "agent_cli_runner/0.180.0"}}
+{"sent": {"method": "initialized", "params": {}}}
+{"sent": {"id": 2, "method": "thread/start", "params": {}}}
+{"id": 2, "result": {"thread": {"id": "thread-1"}, "model": "gpt-6.2-astra"}}
+{"sent": {"id": 3, "method": "turn/start", "params": {"effort": "low", "sandboxPolicy": {"type": "readOnly"}, "threadId": "thread-1", "input": [{"type": "text", "text": "Count from 1 to 300, one number per line, without using any tool."}]}}}
+{"method": "thread/started", "params": {"thread": {"id": "thread-1"}}}
+{"id": 3, "result": {"turn": {"status": "inProgress", "error": null, "itemsView": "notLoaded", "id": "turn-1", "items": []}}}
+{"method": "thread/status/changed", "params": {"threadId": "thread-1", "status": {"type": "active", "activeFlags": []}}}
+{"method": "turn/started", "params": {"threadId": "thread-1", "turn": {"status": "inProgress", "error": null, "itemsView": "notLoaded", "id": "turn-1", "items": []}}}
+{"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "userMessage", "id": "item-1", "content": [{"type": "text", "text": "Count from 1 to 300, one number per line, without using any tool."}]}}}
+{"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "userMessage", "id": "item-1", "content": [{"type": "text", "text": "Count from 1 to 300, one number per line, without using any tool."}]}}}
+{"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "agentMessage", "text": "", "phase": "final_answer", "id": "msg-1"}}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "1"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "2"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "3"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "4"}}
+{"sent": {"id": 4, "method": "turn/interrupt", "params": {"threadId": "thread-1", "turnId": "turn-1"}}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "5"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg-1", "delta": "\n"}}
+{"id": 4, "result": {}}
+{"sent": {"id": 5, "method": "turn/start", "params": {"effort": "low", "sandboxPolicy": {"type": "readOnly"}, "threadId": "thread-1", "input": [{"type": "text", "text": "Reply with the single word READY."}]}}}
+{"method": "thread/status/changed", "params": {"threadId": "thread-1", "status": {"type": "idle"}}}
+{"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"status": "interrupted", "error": null, "itemsView": "notLoaded", "id": "turn-1", "items": []}}}
+{"id": 5, "result": {"turn": {"status": "inProgress", "error": null, "itemsView": "notLoaded", "id": "turn-2", "items": []}}}
+{"method": "thread/status/changed", "params": {"threadId": "thread-1", "status": {"type": "active", "activeFlags": []}}}
+{"method": "turn/started", "params": {"threadId": "thread-1", "turn": {"status": "inProgress", "error": null, "itemsView": "notLoaded", "id": "turn-2", "items": []}}}
+{"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-2", "item": {"type": "userMessage", "id": "item-2", "content": [{"type": "text", "text": "Reply with the single word READY."}]}}}
+{"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-2", "item": {"type": "userMessage", "id": "item-2", "content": [{"type": "text", "text": "Reply with the single word READY."}]}}}
+{"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-2", "item": {"type": "agentMessage", "text": "", "phase": "final_answer", "id": "msg-2"}}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-2", "itemId": "msg-2", "delta": "READY"}}
+{"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-2", "item": {"type": "agentMessage", "text": "READY", "phase": "final_answer", "id": "msg-2"}}}
+{"method": "thread/tokenUsage/updated", "params": {"threadId": "thread-1", "turnId": "turn-2", "tokenUsage": {"total": {"totalTokens": 15524, "inputTokens": 15519, "cachedInputTokens": 14394, "cacheWriteInputTokens": 0, "outputTokens": 5, "reasoningOutputTokens": 0}, "last": {"totalTokens": 15524, "inputTokens": 15519, "cachedInputTokens": 14394, "cacheWriteInputTokens": 0, "outputTokens": 5, "reasoningOutputTokens": 0}, "modelContextWindow": 828400}}}
+{"method": "thread/status/changed", "params": {"threadId": "thread-1", "status": {"type": "idle"}}}
+{"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"status": "completed", "error": null, "itemsView": "summary", "id": "turn-2", "items": [{"type": "agentMessage", "text": "READY", "phase": "final_answer", "id": "msg-2"}]}}}
+{"sent": {"id": 6, "method": "thread/archive", "params": {"threadId": "thread-1"}}}
+{"method": "thread/status/changed", "params": {"threadId": "thread-1", "status": {"type": "notLoaded"}}}
+{"id": 6, "result": {}}
+{"method": "thread/archived", "params": {"threadId": "thread-1"}}

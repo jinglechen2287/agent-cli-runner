@@ -3,58 +3,61 @@ import type { AgentProvider } from "./providers.js";
 import type { TokenUsage } from "./usage.js";
 
 /** Injectable spawn primitive so hosts and tests can substitute their own. */
-export type SpawnFn = (
-  command: string,
-  args: readonly string[],
-  options: SpawnOptions,
-) => ChildProcess;
+export type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
 /** What the agent did when it invoked a tool. `name` is always present; the
  * richer fields are best-effort and provider-normalized. */
 export interface ToolUseInfo {
-  /** Turn-local identity for a call whose result can supply additional display details. */
+  /** Ties this use to a later {@link ToolResultInfo.refinedUse}. Unique within the turn, and set
+   * only when the result may refine the use. */
   traceId?: number;
   /** Provider-reported id that ties this invocation to its eventual result. */
   callId?: string;
   /** Provider-normalized tool name (e.g. "Edit", "Bash", or an MCP tool id). */
   name: string;
-  /** One-line, human-readable summary of what the tool acted on — a file
-   * path, shell command, search pattern, URL, or query. Omitted when the CLI
-   * reported nothing meaningful to summarize. */
+  /** One line about what the tool acted on, such as a file path, shell
+   * command, search pattern, URL or query. Omitted when the CLI reported
+   * nothing to summarize. */
   summary?: string;
-  /** Best-effort raw tool input as reported by the CLI (the Claude tool_use
-   * `input`, or the Codex stream item), when available. */
+  /** Raw tool input as the CLI reported it, when it did: the Claude tool_use
+   * `input`, the Codex stream item, or an ACP call's arguments. */
   input?: Record<string, unknown>;
-  /** Structured paths for an edit spanning several files, in provider order. */
+  /** The files of an edit, in the provider's order. Set on a use named `Edit` or `MultiEdit`,
+   * but not on a `Write` or `NotebookEdit`. */
   filePaths?: string[];
-  /** Ordered tool identities inside one batch, including repetitions. */
+  /** The tools one OpenCode `ExecuteBatch` call ran, in order and with repeats. */
   nestedToolNames?: string[];
-  /** Provider-normalized Codex plan/todo snapshot, when this tool updates one. */
+  /** The whole plan or todo list, when this call updates one. */
   planItems?: ToolPlanItem[];
-  /** The tool call that started the subagent making this call (Claude's
-   * `parent_tool_use_id`). Absent on the parent turn's own calls. */
+  /** The tool call that started the subagent making this call. Reported by
+   * Claude and OpenCode. Absent on the parent turn's own calls. */
   parentToolCallId?: string;
+  /** The {@link BackgroundAgentInfo.id} of the subagent making this call. Reported
+   * by OpenCode, whose subagents can use a `callId` that the turn uses too. */
+  agentId?: string;
 }
 
 /** A completed tool result as reported by the provider. Hosts should treat
  * `content` as opaque unless they recognize the corresponding tool. */
 export interface ToolResultInfo {
-  /** Complete display replacement for a previously reported invocation, never a new call. */
+  /** Replaces the use reported under the same `traceId`, once the provider has said more about it. Never a new call. */
   refinedUse?: ToolUseInfo;
-  /** Matches {@link ToolUseInfo.callId}. */
+  /** Matches {@link ToolUseInfo.callId}, of the use with the same `agentId`. */
   callId: string;
   content: unknown;
   isError?: boolean;
-  /** The tool's full structured output, opaque (Claude's `tool_use_result`):
-   * its shape is per tool, keyed by the call's name. Absent when the CLI sent
-   * none, or when one message answered several calls and it can't be told
-   * whose it is. */
+  /** The tool's structured output, whose shape depends on the tool: Claude's
+   * `tool_use_result`, or an ACP call's raw output. Absent when the CLI sent
+   * none, or when one Claude message answered several calls and it can't be
+   * told whose it is. */
   structured?: unknown;
   /** See {@link ToolUseInfo.parentToolCallId}. */
   parentToolCallId?: string;
+  /** See {@link ToolUseInfo.agentId}. */
+  agentId?: string;
 }
 
-/** One provider-normalized item from a Codex plan/todo snapshot. */
+/** One provider-normalized item of a plan or todo list. */
 export interface ToolPlanItem {
   text: string;
   status: string;
@@ -62,12 +65,7 @@ export interface ToolPlanItem {
 
 /** Provider-normalized state of a background subagent. Each callback carries
  * a complete snapshot and supersedes the prior snapshot with the same `id`. */
-export type BackgroundAgentStatus =
-  | "pending"
-  | "running"
-  | "completed"
-  | "failed"
-  | "interrupted";
+export type BackgroundAgentStatus = "pending" | "running" | "completed" | "failed" | "interrupted";
 
 export interface BackgroundAgentProgress {
   totalTokens?: number;
@@ -95,6 +93,24 @@ export interface BackgroundAgentInfo {
   endedAt?: number;
 }
 
+export interface AcpStdioMcpServer {
+  type?: "stdio";
+  name: string;
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+
+export interface AcpRemoteMcpServer<Transport extends "http" | "sse" = "http" | "sse"> {
+  type: Transport;
+  name: string;
+  url: string;
+  headers?: Record<string, string>;
+}
+
+/** An MCP server for a session of an ACP provider (agy, OpenCode, Hermes or Grok). */
+export type AcpMcpServer = AcpStdioMcpServer | AcpRemoteMcpServer;
+
 /** Where one MCP server stands, normalized across providers. */
 export interface McpServerStatusInfo {
   name: string;
@@ -106,8 +122,7 @@ export interface McpServerStatusInfo {
 /** An MCP server asking the user for something mid-tool-call. Provider-specific
  * forms a host could not answer never reach it: the runner declines those. */
 export type McpElicitationRequest = { serverName: string; message: string } & (
-  | { mode: "form"; requestedSchema: Record<string, unknown> }
-  | { mode: "url"; url: string }
+  { mode: "form"; requestedSchema: Record<string, unknown> } | { mode: "url"; url: string }
 );
 
 export interface McpElicitationResponse {
@@ -143,25 +158,22 @@ export interface CompactionFailureInfo {
 }
 
 export interface AgentCallbacks {
-  /** Fired once with the CLI's session/thread id as soon as it is known. */
+  /** Fired once per turn with the CLI's session/thread id as soon as it is known. */
   onSessionId?: (id: string) => void;
   /** Fired for each completed assistant message of the parent turn.
-   * Background-subagent prose is excluded — mirroring
-   * {@link onAssistantTextDelta} — so a subagent's answer never masquerades
-   * as the turn's transcript; its state streams through
-   * {@link onBackgroundAgentUpdate} instead. */
+   * Background-subagent prose is excluded, as in {@link onAssistantTextDelta}.
+   * A subagent's state arrives through {@link onBackgroundAgentUpdate}. */
   onAssistantText?: (text: string) => void;
   /** Fired with each fragment of assistant prose as the model produces it,
-   * before the completed message arrives via {@link onAssistantText}. Supplying
-   * it opts the run into partial-message streaming, which roughly doubles the
-   * CLI's output volume — omit it for metadata runs that only need the result.
+   * before the completed message arrives through {@link onAssistantText}. Isolated
+   * Codex runs don't report it.
    *
    * Fragments cover assistant prose only: extended thinking streams through
    * {@link onThinkingDelta}, while streamed tool input and background-subagent
-   * output are excluded. Concatenating every fragment between two
-   * `onAssistantText` calls reproduces the later message, so hosts should treat
-   * a fragment as scratch state that the completed message supersedes, never as
-   * transcript content in its own right. */
+   * output are excluded. Fragments are provisional: the completed message is
+   * what counts, and replaces every fragment since the last one. A message can
+   * come without any, or with only part of its text in them, as when Codex
+   * tells of it only at the end of the turn. */
   onAssistantTextDelta?: (delta: string) => void;
   /** Fired best-effort per provider with each fragment of parent-turn model
    * reasoning as the model produces it. Models that omit or redact reasoning
@@ -169,7 +181,10 @@ export interface AgentCallbacks {
    * background subagents and replayed session history, and never enters
    * {@link onAssistantText} or `RunResult.text`. */
   onThinkingDelta?: (delta: string) => void;
-  /** Fired when the parent turn's model starts a reasoning step, whether or not it shares the step's text. Claude and Codex report it, but not an isolated Codex run; Antigravity, OpenCode and Hermes don't, so there a step starts with its first {@link onThinkingDelta} and ends at the next output. */
+  /** Fired when the parent turn's model starts a reasoning step, whether or not it shares the
+   * step's text. Claude and Codex report it, but not an isolated Codex run. Antigravity, OpenCode,
+   * Hermes and Grok don't, so there a step starts with its first {@link onThinkingDelta} and ends
+   * at the next output. */
   onThinkingStart?: () => void;
   /** Fired when the step {@link onThinkingStart} reported ends. A turn cut off mid-step never fires it. */
   onThinkingEnd?: () => void;
@@ -180,14 +195,15 @@ export interface AgentCallbacks {
   /** Fired whenever a background subagent starts, progresses, or finishes.
    * Repeated calls with the same id are replace-in-place snapshots. */
   onBackgroundAgentUpdate?: (info: BackgroundAgentInfo) => void;
-  /** Raw stderr chunks from the CLI process. */
+  /** Raw stderr chunks from the CLI process. A Codex run on a client of the
+   * host's own doesn't call it: listen on the client. */
   onStderr?: (chunk: string) => void;
   /** Fired with a normalized context-usage snapshot whenever the CLI reports
-   * token counts. Claude fires it per assistant message (live) and once more
-   * at the end with the authoritative window merged into the last snapshot;
-   * regular Codex fires it once after completion using app-server's
-   * authoritative last request and model context window, and isolated Codex
-   * once from the exec turn summary. Each call supersedes the last. */
+   * token counts. Each call supersedes the last. Claude fires it per assistant
+   * message, and once more at the end with the window its result reported.
+   * Codex fires it as counts arrive during the turn, and an isolated Codex run
+   * once from the exec turn summary. Antigravity, OpenCode, Hermes and Grok
+   * fire it with the context size and window as they work. */
   onUsage?: (usage: TokenUsage) => void;
   /** Fired when the conversation is compacted, whether a host asked for it
    * (`compact()` on a session) or the CLI did it on its own mid-turn. The
@@ -195,54 +211,154 @@ export interface AgentCallbacks {
   onCompaction?: (info: CompactionInfo) => void;
   /** The CLI began compacting; onCompaction or onCompactionFailed ends it, or the turn settling does. */
   onCompactionStart?: (info: CompactionStartInfo) => void;
-  /** Claude and OpenCode: the CLI ended a compaction without compacting (it failed, or a hook or the CLI called it off), and the turn may go on. */
+  /** Claude, Antigravity, OpenCode and Hermes: the CLI ended a compaction
+   * without compacting (it failed, or a hook or the CLI called it off). The
+   * turn may go on, except a `compact()` turn, which rejects on all but Claude. */
   onCompactionFailed?: (info: CompactionFailureInfo) => void;
   /** Fired with the MCP servers' status at the start of each turn on a
    * long-lived session and whenever one changes during it. Each call is a
    * snapshot that replaces the last, of every server the CLI reports: Claude
-   * lists disabled ones, while Codex only reports servers it starts. Claude runs and Codex sessions:
-   * a one-off Codex run does not report status. */
+   * lists disabled ones, while Codex only reports servers it starts. For Claude
+   * and Codex sessions: a one-off Codex run does not report status. */
   onMcpStatus?: (servers: McpServerStatusInfo[]) => void;
   /** Answers an MCP server's request for user input while the tool call waits.
    * Without it a request is declined. A throw cancels it, and `signal` fires
    * when the request stops mattering (the turn ended, the session closed, or
-   * the CLI gave up), at which point the answer is ignored. Claude runs and
-   * Codex sessions: a one-off Codex run leaves requests to Codex.
+   * the CLI gave up), at which point the answer is ignored. For Claude, Codex
+   * sessions and Hermes: a one-off Codex run has no answer to give.
    *
    * Codex decides first: under approval policy `never` it answers most
    * requests itself, so only forms with fields in a full-access turn get here.
-   * See the README. */
+   * See docs/codex.md. */
   onMcpElicitation?: (
     request: McpElicitationRequest,
     context: { signal: AbortSignal },
   ) => Promise<McpElicitationResponse>;
 }
 
-export interface CommonRunOptions extends AgentCallbacks {
+/** What stops a run, a turn or a compaction before it ends by itself. */
+export interface TurnLimits {
+  /** When aborted, the turn is cancelled the provider's own way, and the
+   * process is stopped if it doesn't answer in time. An isolated Codex run is
+   * stopped with SIGTERM, then SIGKILL. The returned promise rejects with an
+   * AbortError. */
+  signal?: AbortSignal;
+  /** Wall-clock limit in milliseconds, for a run starting the CLI included.
+   * Stops the turn as `signal` does, and rejects with a TimeoutError. From 0 to
+   * 2,147,483,647. No timeout when omitted. */
+  timeoutMs?: number;
+}
+
+/** What a turn takes on every provider. */
+export interface CommonTurnOptions extends AgentCallbacks, TurnLimits {
   prompt: string;
-  cwd: string;
+}
+
+/** How a CLI is started, wherever one is. */
+export interface CliLaunchOptions {
   /** Path or name of the CLI binary. Defaults to the tool name on PATH. */
   executablePath?: string;
   /** Base environment for the child. Defaults to process.env. Nesting-guard
    * variables are stripped from it either way. */
   env?: NodeJS.ProcessEnv;
-  /** When aborted, the child gets SIGTERM, then SIGKILL after a grace period,
-   * and the returned promise rejects with an AbortError. */
-  signal?: AbortSignal;
-  /** Optional wall-clock limit. Uses the same kill path as abort and rejects
-   * with a TimeoutError. No timeout when omitted. */
-  timeoutMs?: number;
   spawnFn?: SpawnFn;
+}
+
+export interface CommonRunOptions extends CommonTurnOptions, CliLaunchOptions {
+  cwd: string;
+}
+
+/** An ACP agent's `session/request_permission`, as its host is asked it. */
+export interface AcpPermissionRequest {
+  /** `question`: the agent's own question to the user, not an approval. */
+  kind: "approval" | "question";
+  toolCall: ToolUseInfo;
+  options: Array<{ id: string; name: string; kind: string }>;
+  /** The files the request is about (its locations and diff targets), when
+   * the provider reports them. */
+  paths?: string[];
+}
+
+/** An option id from the request, or "cancel". */
+export type AcpPermissionAnswer = string;
+
+export type AcpPermissionCallback = (
+  request: AcpPermissionRequest,
+  context: { signal: AbortSignal },
+) => Promise<AcpPermissionAnswer>;
+
+/** The images of a turn, on providers with the capability `images`. */
+export interface TurnImages {
+  /** Local images to send with the prompt. A relative path starts from the
+   * session's `cwd`. */
+  imagePaths?: string[];
+}
+
+/** Settings of a turn's own, on providers with the capability `turnSettings`. */
+export interface TurnSettings {
+  /** The model for this turn. */
+  model?: string;
+  /** The reasoning effort for this turn. */
+  effort?: string;
+}
+
+/** Who answers for a turn's tool calls, on providers with `permissionCallback`. */
+export interface TurnPermissions {
+  /** Answers the CLI's permission requests with the id of one of the request's
+   * options, or "cancel". Without it they are declined. The other providers ask
+   * no one, and never call it. */
+  onPermissionRequest?: AcpPermissionCallback;
+}
+
+/** What a turn takes on a session of any provider. Each adds options of its own.
+ * A provider without the capability for `imagePaths`, `model` or `effort`
+ * refuses a turn that has one, with an error of kind `invalid_request`. */
+export type AgentTurnOptions = CommonTurnOptions & TurnImages & TurnSettings & TurnPermissions;
+
+/** What every session's `steer` takes. */
+export interface AgentSteerOptions {
+  /** More input for the running turn, as the user would type it mid-turn. */
+  prompt: string;
+}
+
+/** What a compaction takes on every provider that has one. */
+export type AgentCompactOptions = AgentCallbacks &
+  TurnLimits & {
+    /** What the summary should keep. On providers with `compactionFocus`. */
+    instructions?: string;
+  };
+
+/** What every provider's session offers, for a host that drives them alike.
+ * What only some offer, such as steering and compaction, PROVIDER_CAPABILITIES
+ * tells. */
+export interface AgentSession {
+  /** The provider's id for the conversation, to resume it by. */
+  readonly sessionId: string;
+  readonly cwd: string;
+  readonly closed: boolean;
+  /** Run one turn. Rejects with a `SessionStateError` while another runs, and
+   * once the session is closed. */
+  runTurn(options: AgentTurnOptions): Promise<RunResult>;
+  /** Hand more input to the running turn. On providers with `steering`. */
+  steer?(options: AgentSteerOptions): Promise<void>;
+  /** Compact the conversation, as a turn of its own. On providers with `compaction`. */
+  compact?(options?: AgentCompactOptions): Promise<RunResult>;
+  /** Told once why the session closed; at once when it already has. */
+  onClose(handler: (error: Error) => void): () => void;
+  close(): Promise<void>;
 }
 
 export interface RunResult {
   /** Final assistant text of the turn ("" when the CLI produced none). */
   text: string;
+  /** Always 0: a failed turn rejects. */
   exitCode: number;
-  /** Claude session id / Codex thread id / agy or OpenCode session id, when
-   * the CLI reported one. */
+  /** The provider's id for the conversation, to resume it by: a Codex thread
+   * id, or another provider's session id. Absent when the CLI reported none. */
   sessionId?: string;
   /** The latest context-usage snapshot of the turn, when the CLI reported any
-   * token counts. Matches the final {@link AgentCallbacks.onUsage} value. */
+   * token counts. Matches the final {@link AgentCallbacks.onUsage} value, but
+   * for a Claude turn that compacted and measured nothing after it: a count
+   * from before says nothing of what is left, so this is absent then. */
   usage?: TokenUsage;
 }

@@ -1,0 +1,452 @@
+# Changelog
+
+Newest first. The current package version is 0.11.0.
+
+## Unreleased
+
+### Removed
+
+These older forms are gone. Those marked with * are refused at run time too, with an error that names what took their place.
+
+| Older form | Use |
+| --- | --- |
+| `codexPath`, `codexEnv`, `codexModel` and the like for each provider, `agyAppDataDir`, `agyGeminiDir`, `hermesProfile` * | `clis.codex.path`, `clis.codex.env`, `clis.codex.model`, `clis.agy.appDataDir`, `clis.agy.geminiDir`, `clis.hermes.profile` |
+| `developerInstructions` on Codex runs and sessions * | `appendSystemPrompt` |
+| `reasoningEffort` on Codex runs and turns * | `effort` |
+| `listAgyModels(executablePath, cwd, options)`, and the same for OpenCode and Hermes | `listAgyModels({ executablePath, cwd, ...options })` |
+| `forkCodexThread({ threadId, ...options })` | `forkCodexThread(threadId, options)` |
+| `PROVIDER_CAPABILITIES[provider].failedTurn` | Nothing. Every provider rejects. |
+| The types `GrokOptions`, `GrokTurn` and `HermesSessionToolOptions` | `CreateGrokSessionOptions`, `GrokTurnOptions`, and `ForkHermesSessionOptions` or `DeleteHermesSessionOptions` |
+
+### Changed behaviour
+
+- A failed Claude turn or `compact()` rejects with a `ProviderTurnError`, as on every other provider. It used to resolve with `exitCode: 1` and the reason as `text`. The reason is now the error's `message`, and its `kind`, `code`, `retryable` and `resetAt` say more. Move a check of `exitCode` into a `catch`. `onSessionId` gives the session id.
+- `exitCode` on a result is always 0.
+- A failed Codex turn always rejects with `CodexTurnError`. A turn that Codex refused as it started used to resolve with `exitCode: 1`. So did an isolated run whose process failed without an error event.
+- Codex failures have a `kind` of `usage_limit` or `auth_required` where that is the cause. A request that Codex refuses, or an app-server that exits, rejects with `CodexTurnError`.
+- A usage limit is `retryable: true` for every provider, with `resetAt` when the provider says. The one exception is Codex's `sessionBudgetExceeded`.
+- Closing a session under a running turn rejects the turn with a `ProviderTurnError` of code `session_closed`, for every provider. Claude used `SessionStateError`, and Codex gave no code. `onClose` hears the same error. When the CLI exits by itself, `onClose` hears a `ProviderTurnError` too, and no longer a plain `Error`.
+- A crash has code `process_exited` whatever the CLI last wrote. Text about a quota or a login in its output used to decide the `kind`.
+- `unsupported` and `invalid_request` are read from the JSON-RPC code on agy and Grok too.
+- A CLI that exits during a turn, or while a session opens, rejects with a `ProviderTurnError`. Its `exitCode` is the code of the process that exited, and is never made up. Several providers used to reject with a plain `Error`.
+- An agy session whose process exits cleans up by itself, as OpenCode and Hermes sessions do. An ephemeral one used to keep its files until `close()`.
+- An ephemeral agy session deletes a subagent's files only when the subagent's own records show the launch, and no other session has it open.
+- A settings change that agy never confirms closes the session. The next turn used to run with whatever agy had. A turn whose `mode` or `model` is refused changes neither.
+- Output and permission requests that agy or OpenCode still sends of a cancelled turn no longer reach the next one.
+- A turn started from inside `onContinuation` is left alone. The continuation used to take its place.
+- `timeoutMs: 0` rejects before anything is sent and leaves the session open, for every provider. Claude used to send the prompt and close the session.
+- A steer that went out and was never answered rejects with the new `SteerOutcomeUnknownError`. It used to be `SteerRejectedError`, which tells a host to send it again.
+- A turn keeps the reason it was stopped for when the host then closes the session.
+- Changing the options you passed to `runTurn` no longer affects that turn.
+- `appendSystemPrompt` goes before a prompt that starts with a path on OpenCode and older agy. Any leading `/` used to count as a slash command.
+- A failed agy or Grok turn reports the text that came before the failure.
+- A Grok error keeps Grok's own message, unless its code is 401. A start that takes too long rejects with a `GrokTurnError` of code `timeout`.
+- A relative `geminiDir` is resolved once, for agy and the runner alike. A delete now finds a running session however its data folder is spelled.
+- An OpenCode permission request for an edit names every file that OpenCode has said the edit is about. It used to name only those of OpenCode's latest update.
+- An agent that refuses a turn's settings gets no prompt, though a report behind its answer leaves the setting out. This concerns agy, OpenCode and Hermes.
+- A relative `HERMES_HOME` is resolved from the folder of your own process. Hermes used to resolve it from the session's `cwd`, and a delete looked elsewhere.
+- An agy subagent that outlives its turn stops holding later turns once its records are gone.
+- A Hermes turn whose settings are refused changes nothing, and usage counts stay right. It used to reset the effort.
+- A Hermes session that fails to open puts back the effort it had changed.
+- `forkHermesSession` and `deleteHermesSession` reject with `TimeoutError` when their time runs out. It used to be a `HermesTurnError`.
+- A read-only OpenCode session reads a relative `OPENCODE_CONFIG` from its `cwd`.
+- A pnpm, yarn or bun copy of Codex or OpenCode counts as global only in the folder that manager uses.
+- `listAgyModels`, `listOpencodeModels` and `listHermesModels` that a host injects into the model catalog take one object, as `listGrokModels` does.
+- `ephemeral` is accepted on an agy fork, which is deleted in any case.
+- `compact({ instructions })` rejects with `invalid_request` on Codex and OpenCode, which take none.
+- `checkGrokLogin` takes only what the login depends on.
+- A Codex session closes when Codex never confirms that a stopped turn has stopped. It used to take the next turn while the old one might still run.
+- An isolated Codex fork fails on any tool that Codex reports, also when it reports only that the tool finished.
+- Closing a Codex session with `archive: true` ends its turn at once. The turn used to go on until the thread was archived.
+- Codex tool calls without ids get separate ids, such as `commandExecution:Bash#2`. The second of two used to go unreported.
+- A `defaultEffort` that a Claude or Codex model doesn't support is neither offered nor accepted.
+- A missing folder or CLI keeps its own error on Claude when the spawn fails at once.
+- `resumeSessionId: ""` counts as none on Claude.
+- `startedAt` among a turn's options is ignored. It used to count against `timeoutMs`.
+- A stopped Codex turn rejects with `AbortError` or `TimeoutError` even when Codex then fails or exits.
+- A Codex session closes after a turn start whose outcome is unclear, such as an answer with no turn id.
+- A tool event that a CLI repeats is reported once, and a late update no longer reopens a finished call. On Hermes and OpenCode that could hold a turn until it timed out.
+- agy no longer cancels a command it asked permission for before announcing it. With `commandHoldMs`, the turn could end with the words written before the command.
+- agy refuses a steer from the callback that hears the turn's last words. It used to send it and lose the answer.
+- An isolated agy run that uses a tool or writes too much closes its session.
+- A second `runTurn` on Hermes is refused at once while the first waits for a continuation.
+- Hermes checks a turn's `serviceTier` against the model the session is on now.
+- Hermes reports `delegate_task` as `Agent`, as the other providers do. It used to be `Task`.
+- Opening a Codex thread may take 60 seconds. It used to be 10.
+- `createCodexAppServerSession` rejects when the app-server exits while opening. It used to resolve with a closed session.
+- `CODEX_FORK_CONFIG` is frozen.
+- `filePaths` on `Edit`, and on Claude's `MultiEdit`, in the provider's order.
+- A change of model, mode, effort or tier that agy, OpenCode or Hermes answers with the old value still in force counts as refused. When it is a turn's setting going back, the session closes. A turn's looser mode could stay in force for the next one.
+- An isolated OpenCode run fails on a tool call of a subagent's too, and reports none of it.
+- Listing models deletes the session it opened though it is aborted just as the session opens.
+- On Windows, stopping a CLI also stops what it started, behind a `.cmd` shim too. Hermes is the exception, because its gateway has to go on.
+- An agy turn no longer waits forever for a subagent whose report was followed by 256 newer messages.
+- A delete that is aborted before it begins deletes nothing and rejects with `AbortError`.
+- A second `apply()` for a CLI that is being updated gets the result of the first.
+- `requestTimeoutMs` on a Codex client or session also limits the start of a turn and of a compaction. They always took up to 60 seconds.
+- A Codex run on an `appServerClient` of yours no longer calls its `onStderr`, because the output doesn't say which thread it is about. Use the client's `onStderr`.
+- `runClaude` and `runGrok` reject `imagePaths` with `invalid_request` before the CLI starts. `runClaude` used to drop them.
+- A Claude Code older than 2.1.327 rejects with code `unsupported_version` instead of `process_exited`.
+- A Claude Code process gets its 2 seconds to end whenever the Agent SDK gives up on it. It used to get SIGKILL at once.
+- `runCodex` and `createCodexAppServerSession` check that the thread they resume is free before they start an app-server.
+- Hermes refuses a `.bmp` image, or more than ten images, before it changes a turn's settings.
+- `profile: ""` counts as none on Hermes.
+- `createClaudeSession` with a `spawnFn` no longer needs `claude` on this machine.
+- A session or turn with an option its provider doesn't know, such as `isolated`, `ephemeral`, `forkSessionId`, `mode` or `appendSystemPrompt`, rejects with code `option_unsupported`. It used to run without it, so a Grok session with `isolated: true` could still use tools.
+- An OpenCode `permissionMode` that doesn't exist rejects with code `mode_unavailable`. It used to be a `TypeError`.
+- A turn's mode goes back on Hermes, OpenCode and agy also when the CLI answers a change without saying what is in force. When the setting is no longer on offer, the session closes.
+- Model lists mark a model's efforts as unknown when the CLI answers with another model still selected. They used to be the other model's.
+- A Codex session with `archive: true` doesn't archive a thread that another session or run is using. `onArchiveError` hears why.
+- `onArchiveError` is called as soon as the app-server exits, or the runner closes the session. It used to wait for `close()`.
+- A stopped Codex turn settles once Codex reports its end, though the interrupt itself has no answer yet.
+- Changing the `env` object after starting a Codex session or run no longer affects it.
+- An isolated Codex run reports the failure that ended the turn. It used to report the first one, which Codex may have got over.
+- The error for a turn on a session that closed by itself quotes the reason.
+- A tool call that is too deep to copy for the host fails its turn with code `internal_error`. The host used to get the result without the call.
+- An agy `stepReader` of yours that throws counts as a log that can't be read, and `onDiagnostic` hears why. It used to fail the turn.
+- A `HermesTurnError` has the `sessionId` also when the runner itself failed, or an image could not be read.
+- `onThinkingEnd` on Codex fires only for reasoning that has begun, and not when the turn was cut off in it.
+- `OPENCODE_CONFIG_CONTENT` in the environment reaches OpenCode as it is when the runner adds no config of its own. It used to be parsed, and one the runner can't read failed the call.
+- A fork, a delete and a resume wait for every session that is closing on the conversation, not only for those that were closing when they began.
+- A file name with a comma is reported whole for a Hermes edit, when Hermes names it by its full path.
+- A turn ends also when the runner itself fails at ending it, with code `internal_error`, and the session closes. An OpenCode turn could stay open for good.
+- A turn's `mode` rejects with code `override_unrestorable` on agy, OpenCode and Hermes while the CLI doesn't say which mode is in force, because it could not be put back.
+- agy keeping one listed model when it was asked for another, such as `gemini-3.8-flash` for `gemini-3.8-flash-lite`, counts as a refusal.
+- `tools: []` is refused by providers that take no `tools`, because it asks for no tools at all.
+- Changing `GROK_HOME` in this process no longer hides a Grok session that is already open.
+- A Codex compaction rejects with its own error also when another turn on the thread fails at the same time. It used to time out.
+- A listener on a Codex client can replace itself while it is being called. It used to hear the same message again, without end.
+- A Codex steer that waits for its turn to start is refused when that turn is over by then. It used to be sent, and could reject with `SteerOutcomeUnknownError`.
+- `error.with({ kind })` works out `retryable` from the new kind. It used to keep the old answer.
+- `contextWindowForModel` knows Hermes's ids, such as `openai-codex:gpt-5.4`.
+- `isCurrent()` on an agy process is `false` once it has had more than 500 conversations open.
+- A held OpenCode turn waits for a subagent as soon as it hears of it. It could end when the first word of the subagent was only its title.
+- agy rejects a `model` with code `model_unavailable` when it offers none to choose from. It used to run on whatever model it had.
+- A session on a kept agy process takes nothing of what agy still says of the last one while it opens. That could be counted as its own usage or subagents.
+- `mcpServers` in the shape that other providers take rejects with `kind: "invalid_request"`. Claude takes an object with a server under each name, and the others take a list.
+- `config`, `settings`, `settingSources`, `strictMcpConfig` and `newSessionId` are refused by providers that don't take them, and so is `config` by `runCodex`.
+- CLIs start without a console window on Windows.
+- A turn's settings on agy and OpenCode go back to what the turn found, also when the CLI said only after the session opened what that was. A looser mode could stay in force for the next turn.
+- Once Claude has begun to answer a finished subagent, its turn waits for that answer however long it is silent. After 60 seconds the rest of the answer could go to the next turn.
+- An isolated agy, OpenCode or Hermes run also fails on a tool call that has no id.
+- `resumeSessionId` is refused on a turn, as the other options of a session are.
+- The exported `*_STRIPPED_ENV_VARS` lists are frozen.
+- A Codex turn answers with its last message when Codex lists its items as well as reporting them. It could answer with an earlier one.
+- An OpenCode turn is no longer held for a session id that a tool's output only mentions. It used to fail with `subagent_timeout` after ten minutes. It is held for a subagent that only the call's metadata names.
+- An agy subagent is found also when more than 256 newer messages or subagents came before anyone looked. It used to be reported as `failed`. One without a record is reported as `failed` only once all older records have been looked through, which can take longer than 2 minutes in a very long session.
+- A session on a kept agy process rejects when it asks for another data folder, binary, sign-in or `dangerouslySkipPermissions` than the process was started with. It used to run with the process's own, which could be another account, or approve every tool.
+- `isCurrent()` on an agy process is `false` when its settings files can't be read, and `startAgyProcess` reads nothing for a signal that has already fired.
+- `compact()` refuses the options of a turn or a session, such as `model` and `mode`, with code `option_unsupported`. agy, OpenCode and Hermes used to apply them, and Codex to ignore them.
+- A blank `serviceTier` counts as none on Codex too. So do a blank `appendSystemPrompt` and blank session ids on every provider.
+- `timeoutMs` rejects anything but a number, such as `null`. `null` used to count as 0.
+- A Claude `settings` or `mcpServers` object that refers to itself rejects with `kind: "invalid_request"`.
+- `apply("hermes")` says so when it can't read Hermes's update check after the update.
+- `apply` lets an updater that prints more than a million characters finish, and keeps the end of its output. It used to be killed in the middle of the install. A `runCommand` of yours gets `keepsEnd: true` for such a command.
+- `turnCwd`, `forkConfig`, `profile`, `geminiDir` and `appDataDir` are refused where they aren't taken. A turn with a `turnCwd` on any provider but Codex used to work in the session's folder.
+- A session, fork, delete or listing without an `env` goes by this process's environment as it was at the call. A change right after the call could make it delete a session of the same id in another home.
+- No session starts a turn on an agy conversation whose last process ignored a cancel and has yet to stop.
+- A session on a kept agy process rejects when its `env` has other `GEMINI_*`, `GOOGLE_*` or `ANTIGRAVITY_*` variables than the process was started with.
+- `mcpServers: {}` counts as none on every provider. On those that take a list it used to be a `TypeError`.
+- A turn with `imagePaths`, `model` or `effort` that its provider can't take rejects with code `option_unsupported`, as for the other options. The code was `invalid_options`.
+- Grok's `session_not_found` has the kind `invalid_request`, as on Hermes. Hermes refuses a compaction focus with code `invalid_options`, as the other providers do.
+- A Codex call is reported once also when only its start or only its end has an id. It used to be told a second time, with its result under a made-up id.
+- An isolated Codex run tells each change of its plan with the same `callId`. Only the first version used to arrive. A plan there has no `onToolResult` any more, as on the app-server.
+- An OpenCode or Codex `config` that can't be written as JSON rejects with `kind: "invalid_request"`.
+- An agy subagent that is launched again is found also when an old message left its inbox at the same time. It could be reported as `failed`.
+- A Claude `compact()` that Claude Code ends without compacting rejects with code `compaction_failed`. It used to resolve as a success, or not at all with a CLI that doesn't echo prompt ids.
+- agy, OpenCode and Hermes sessions that allow every tool call refuse what a stopped turn still asks for.
+- A Hermes form without fields reaches `onMcpElicitation` with an empty object schema, as Claude's does.
+- A count in an error message, such as "429 errors in 3 files", is no longer read as a usage limit or a missing sign-in.
+- A session or turn of agy, OpenCode or Hermes rejects when a later setting changes the mode it was given. When putting the settings back does that, the session closes.
+- Listing models of agy, OpenCode or Hermes keeps the session it read them from when another session has that conversation open.
+- A CLI that writes more than 128 Mi characters without ending the line is stopped, and its turn or run fails. It used to fill the host's memory.
+- An ACP session keeps at most the newest 10,000 updates that arrive before its id is known. There used to be no limit.
+- An agy turn waits for a subagent whose launch gets its name only in a later update.
+- A Codex tool call without an id is reported once, even when Codex names its arguments in another order as it ends.
+- A Codex turn or compaction refused for its `timeoutMs` or `signal` no longer makes a turn started right after it fail as busy.
+- An agy session on a kept process may leave out `ANTIGRAVITY_CONVERSATION_ID`, which agy never gets. On Windows the account variables are compared in any case.
+- Codex no longer loads and sends the whole history when a thread is resumed or copied. It warned that this is going away.
+- The Claude model list always has `opus`, `sonnet` and `haiku`. `claude --help` names only some models, as examples, and leaves out `haiku`.
+- A turn also rejects when agy, OpenCode or Hermes reports another mode than it was asked for before it answers. An agy session then goes back to its own mode, which it skipped when agy had answered with a third.
+- A `compact()` that succeeds on Claude or Codex answers with empty `text`, as on the other providers. It used to hold what the CLI said.
+- A Codex message or tool call is no longer dropped when its id is one the runner had made up for another.
+- A `runCodex` that holds a thread no longer fails with `session_busy` when an idle session on that thread starts to close.
+- `createCodexAppServerSession` refuses `effort` with code `option_unsupported`. It used to ignore it.
+- `allowedTools`, `dangerouslySkipPermissions`, `dangerouslyBypassApprovalsAndSandbox`, `authMethod`, `eagerMcpServers`, `process`, `appServerClient` and `appServerSession` reject with code `option_unsupported` where a provider doesn't take them.
+- `compact()` checks its `signal` and `timeoutMs` before its other options on every provider. Only Claude did.
+- `timeoutMs` of `deleteHermesSession` also limits the wait for a session that is closing.
+- An agy turn that ends in a quota or API error line rejects on a Node without `node:sqlite` (before 22.5) too. It used to resolve with that line as its text. `onDiagnostic` hears once per session that the step log can't be read.
+- agy and Grok report the size of the context when the CLI sends only a turn's token counts. It used to be 0. As on OpenCode and Hermes, it is then what the turn read.
+- A turn of agy, OpenCode or Hermes also rejects when the agent reports its old mode again before it answers a change without naming the mode.
+- An isolated Claude run refuses `allowedTools`. It has no tools to allow.
+- A relative `GEMINI_HOME` keeps leading to the same folder for a kept agy process, though the host changes its working folder.
+- An OpenCode permission request always carries the `agentId` of the subagent that asks. One that came before the subagent's first update looked like the parent's own.
+- An OpenCode turn waits for a finished subagent that is given more work in the background. It could end before the subagent reported that it was running again.
+- Hermes rejects a switch to an unlisted model that it answered without making.
+- A kept agy process no longer counts as current when one of its settings folders can't be read.
+- For a Hermes that apt installed, the update service names `apt upgrade hermes-agent`. It used to name Termux's `pkg`.
+- An isolated Codex run's `timeoutMs` includes the time its process takes to start, and a run stopped by then sends no prompt.
+- Codex web searches without an id that share their first query each get their own result.
+- A Codex subagent that runs again no longer shows the summary of its earlier work.
+- Events held before a session or turn is known are limited by size as well as number.
+- A `run*` call checks its signal and `timeoutMs` before its other options, as a session's turn does.
+- `runCodex` on an `appServerSession` accepts `dangerouslyBypassApprovalsAndSandbox: false`.
+- Output that Hermes sends by itself no longer holds up the next turn for good when the end of a tool call is lost. After 10 minutes without a word of it, the runner goes on.
+- What agy, OpenCode or Hermes reports of its settings counts in the order it came. A mode the agent left right after it had confirmed it used to pass for the turn's own.
+- A turn's images are read before its settings are changed, so an image that can't be read changes nothing.
+- An OpenCode subagent whose call failed to start it is no longer reported under that call. What is held back until its call is known has a limit.
+- The error for an OpenCode config that can't be parsed doesn't quote the config.
+- `commandHoldMs` also releases an agy prompt whose place in the step log could not be read.
+- An agy session is refused on a kept process with another Gemini folder, also when both have the same data folder.
+- A turn that is stopped while its settings change leaves the session in its own mode, also when the agent changed the mode along with another setting.
+- `deleteHermesSession` rejects with `MissingCliError` when Hermes isn't installed.
+- A blank `turnCwd` counts as left out on every Codex run.
+- An image that can't be read rejects with code `image_not_found` on agy, OpenCode and Hermes.
+- Changing the `mcpServers`, `env` or Claude settings you passed no longer affects a session.
+- Aborting `deleteHermesSession` stops the command and rejects with `AbortError`.
+- `forkHermesSession` and `deleteHermesSession` with `timeoutMs: 0` reject with `TimeoutError`, as every other call does.
+- An npm install of Codex or OpenCode is updated only when it is in the folder `npm root -g` names. A copy in a project folder named `npm` or `lib` used to pass for the global one.
+- A refused Hermes update has `exitCode: null`.
+- On Windows, environment variables that the runner removes or sets are matched in any case. A read-only OpenCode session could otherwise pick up the host's own config.
+- An agy subagent whose records can't be read for two minutes is reported as `failed`.
+- Grok's update status has `channel: null`. It used to say `"stable"`.
+- An OpenCode update through Homebrew reports success without running brew when the install is already at brew's version.
+- A failed `compact()` on agy fires `onCompactionFailed`.
+- A working folder that doesn't exist rejects with `MissingFolderError`. It used to reject with `MissingCliError`.
+- A turn on a session that is busy or closed rejects with `SessionStateError`, whose `code` is `"busy"` or `"closed"`.
+- Options that conflict reject with a `ProviderTurnError` of `kind: "invalid_request"`, for every provider.
+- `timeoutMs` outside 0 to 2,147,483,647 rejects with `kind: "invalid_request"`, for every provider. It used to time out at once. A session's timing options, such as `interruptGraceMs`, must be above 0 and within the same limit.
+- `timeoutMs` on `runAgy`, `runOpencode` and `runCodex` includes the time the CLI takes to start.
+- A turn you abort rejects with `AbortError` even when its timeout passes before the CLI has stopped.
+- Grok failures reject with `GrokTurnError` and carry Grok's own message.
+- `deleteAgySession` refuses a session with a turn running in this process, with code `session_busy`. It refuses an invalid id with code `invalid_session_id`.
+- A relative `cwd` is resolved to an absolute path for every provider.
+- Model discovery that runs out of time rejects with `code: "timeout"`.
+- `validateSelection` rejects an effort for a model that has no efforts.
+- `HermesMode` accepts only `default`, `accept_edits` and `dont_ask`.
+- No provider calls a turn's callbacks once the turn has settled. Text that was still buffered could arrive after a close.
+- A throwaway conversation that another session in this process has open is kept, and `onDiagnostic` names it. It used to be deleted under the other session.
+- An agy, OpenCode, Hermes or Grok CLI that can't be spawned rejects with that provider's typed error.
+- A temp folder or agy file that couldn't be deleted is reported to `onDiagnostic`.
+- When one of an agy turn's settings is refused, the ones already changed go back.
+- An agy steer that is still unanswered when the turn or session ends rejects with `SteerOutcomeUnknownError`.
+- A Hermes steer rejects with `SteerRejectedError` when the turn ends before Hermes was sent it. It used to resolve.
+- An approval that Hermes asks for while a turn's settings are applied reaches that turn, also when a continuation is ending.
+- A turn's `mode` is rejected in an isolated agy or OpenCode session, as it is among the session's options.
+- An aborted `getCatalog` for Claude or Codex rejects once the CLI has exited.
+- `runCodex`, `forkCodexThread` and Codex model listing settle once the app-server has exited, and so does a session or client that fails to start. One that ignores SIGTERM adds up to 4 seconds, also after an abort or a timeout.
+- `createCodexAppServerClient` rejects a failed start with `CodexTurnError`.
+- `imagePaths` work on an isolated Codex run. The images used to swallow the argument that names the prompt. A path with a comma rejects with `invalid_request`, because Codex would split it.
+- Blank messages in an isolated Codex run are left out. An exit that Codex doesn't explain has code `process_exited`.
+- Two Codex calls without ids are told apart by all they act on. Two edits of as many files used to be mixed up.
+- Codex options that can't be copied reject with `invalid_request`, and the session takes the next turn.
+- A Codex turn that a crash cut off keeps code `process_exited` when the host closes the session from `onClose`.
+- `forkClaudeSession` and `deleteClaudeSession` accept a relative `cwd`.
+- Changing the `imagePaths` you passed to a `run*` function no longer affects the run.
+- A session, run or helper command ends about half a second after its CLI exits, even when something the CLI started holds its output open. It used to wait for that too.
+- Commands that the runner runs on the side, such as `--version` and updates, get no standard input. One that reads it no longer hangs.
+- `forkCodexThread`, `forkAgySession`, `forkOpencodeSession` and `forkHermesSession` return the copy's id once they know it, though their time or signal runs out as the CLI stops. On agy the copy used to be deleted. On the others it stayed without anyone knowing its id.
+- Two Hermes homes with a session of the same id no longer count as one session.
+- An OpenCode config with a comma and no value before it, such as `[,]`, rejects with code `invalid_config`.
+- A bun copy of Codex or OpenCode on Windows is found through `XDG_CACHE_HOME` and `USERPROFILE`, as bun does.
+- agy puts the session's model, effort and mode back when a turn ends, as OpenCode and Hermes do. A continuation or a resume used to inherit the turn's.
+- Opening a saved session counts as having it open from the moment you ask. Opening one that is being deleted rejects with code `session_busy`.
+- `deleteClaudeSession` refuses a session with a turn running, and two Claude sessions open on one id can't run turns at the same time.
+- An OpenCode permission request has no `parentToolCallId` while it isn't certain which call started the subagent. It could name the wrong one.
+- A Claude steer that is never answered rejects the turn with code `steer_unanswered`, and closes the session. The turn used to resolve with the answer from before the steer.
+- After Claude Code exits by itself, later turns reject with `SessionStateError`, whose `cause` is the exit error.
+- `agentType` of a Claude subagent is its own type from the start. It used to be `local_agent` until its first progress report.
+- `CodexTurnError` has kind `unsupported` or `invalid_request` when Codex says so.
+- `onAssistantText` on a Codex session has the message as Codex wrote it, spaces included. A result's `text` is trimmed for every provider.
+- A Codex turn whose start Codex confirms without naming a turn always fails. An older turn's end could complete it.
+- A Codex session closed from a turn's `onMcpStatus` sends nothing of that turn.
+- Hermes homes are told apart by the folder they lead to, and the default one counts as `~/.hermes`.
+- A relative `GEMINI_HOME` starts from this process's folder, for agy and the runner alike.
+- A helper command or Claude session whose process never exits no longer hangs the caller. After SIGKILL it gets 2 more seconds, and is then left behind.
+- Closing a Claude session also stops what Claude Code left running and still holds its output.
+- `validateSelection` takes the effort of a legacy agy id, such as `gemini-3.8-flash-high`, from the id. It used to answer with the model's default.
+- `contextWindowForModel` knows ids with more than one prefix, such as `openrouter/openai/gpt-5.5`.
+- A refused Hermes or OpenCode update keeps what the CLI printed in `output`. An OpenCode version that can't be read has `reason: null`. It used to be `unsupported_installation`.
+- `@anthropic-ai/sdk` is limited to versions below 2.
+- When agy fails a steer it had taken, the turn rejects with that failure. It used to resolve, or to say that agy had cancelled the turn.
+- A callback that closes the session is the last one the turn hears, on every provider. The rest of the same update used to follow.
+- A kept agy process ends when a turn's settings can't be put back. It used to stay open for the next session.
+- Grok's MCP calls carry their arguments as `input`, in `onToolUse` and in permission requests. They used to have only a name.
+- More Grok errors have a `code`. A model that Grok doesn't take is `invalid_request`, with code `model_unavailable`. An aborted start rejects with the same `AbortError` as on other providers.
+- `onCompactionStart` fires once for each compaction on OpenCode.
+- `deleteAgySession` rejects with `AgyTurnError` of code `delete_failed` when a file can't be removed. `AgyProcess.onClose` hears an `AgyTurnError` too.
+- An empty `appDataDir` for agy counts as none.
+- OpenCode sessions with the same id in two `XDG_DATA_HOME` folders are no longer taken for one.
+- A Grok or Hermes command that exits with a code other than 0 has `isError: true` in `onToolResult`, as on agy and OpenCode.
+- Resuming or deleting a conversation waits for a session of this process that is still closing on it. You can stop a turn and go on in a new session at once.
+- A broken stdout or stderr pipe stops the CLI and rejects with a typed error. It used to crash the host process.
+- An interrupted Claude turn ends on its result, also with a subagent running or a steer unanswered. One where Claude was already answering such a thing gets `interruptGraceMs`.
+- The `kind` of a failure is no longer guessed from file paths, URLs or the model's own words.
+- `forkClaudeSession` and `deleteClaudeSession` reject with `ProviderTurnError`.
+- `collectCodexModels` rejects when the pages repeat or don't end. It used to answer with what it had.
+- Nothing that arrives after a Codex turn has completed, or after a connection has closed, reaches the host.
+- A question that was cancelled before the host was asked no longer reaches it.
+- Long lines of CLI output are read in linear time.
+- An update of Claude Code, Codex or Antigravity that exits with 0 and leaves an older version in place returns `ok: false`, with the version in `error`. So does one after which the CLI can't say its version.
+- A project inside the global folder of bun, pnpm or yarn no longer counts as the global install.
+- OpenCode installed with bun is found in a custom `BUN_INSTALL` folder on Windows.
+- Update lookups accept JSON, and their time limit no longer keeps the process alive.
+- Listing models with a signal that has already fired starts nothing.
+- Reading the subagents of a long agy session takes far fewer file operations.
+- No prompt goes out for a turn that was stopped just before it. An abort in the last moment could still send it on OpenCode.
+- A fork or delete goes by the options it was called with. Changing them while it waited could send it to another profile or folder.
+- `timeoutMs` and `signal` of `forkHermesSession` count while it waits for a closing session.
+- Text before a plan is reported before the plan on every provider. agy and Grok keep messages with ids of their own apart. They used to run together.
+- `inactivityTimeoutMs` on agy no longer replaces the reason of a turn that is being stopped.
+- `compact()` on a closed or busy session rejects with `SessionStateError` whatever its options are.
+- `AgyAuthError` has agy's own error as its `cause`.
+- Stopping a Claude turn before Claude Code has read its prompt sends nothing, and closes the session at once. The prompt could still run.
+- An abort or a timeout of `runClaude` also ends its wait for a session that is closing.
+- Claude copies the `env` you pass, and rejects with `MissingFolderError` for a `cwd` that doesn't exist, whatever the executable.
+- `deleteClaudeSession` refuses a session that is still being opened.
+- The Claude Agent SDK is loaded only when Claude is used.
+- Codex declines an MCP question that belongs to another turn, one from before a resume included.
+- A CLI whose standard input breaks is stopped. It could go on behind a closed session.
+- A `run*` call that is aborted and then runs out of time rejects with `AbortError`, though it was still opening.
+- A kept agy process isn't used again when what it wrote of an MCP server's tools can't be read safely. That includes a server whose name has characters other than letters, digits, `_`, `.` and `-`.
+- A long agy session lets go of the inboxes of subagents that have ended.
+- Resuming a session with other settings rejects with code `session_busy` while another session of this process has a turn running on the same conversation. It used to change the settings under that turn.
+- A Hermes approval or MCP question ends with the prompt that asked it. After a steer, the answer to an old one could still reach Hermes.
+- An OpenCode session that closes with its turn is closed to the turn's last callbacks too. A turn started from one used to fail.
+- When a check that a timer starts fails on agy, the turn fails and the session closes. It used to be an unhandled rejection.
+- A turn that is stopped while its settings are applied sends no more of them.
+- A relative image path starts from the session's `cwd`, and so does a relative Codex `turnCwd`. It used to start from this process's folder.
+- `retryable` follows one rule for every provider: `true` for a usage limit, and for a provider that is overloaded, out of reach, or fails with status 408 or 5xx. A broken agy conversation is not. A status of 401 or 403 is `auth_required` on agy too.
+- A Codex fork rejects with code `fork_failed` when Codex names no new thread, or the source again. The turn could go on in the source.
+- A Codex turn that Codex says is complete as it starts settles within a second. It could wait forever. When its text never comes it rejects with code `turn_result_missing`.
+- `runCodex` refuses `env`, `executablePath` and `spawnFn` together with `appServerClient`. It used to ignore them.
+- An app-server gets 60 seconds to initialize. It used to be 10.
+- An isolated Codex run calls no callback once it is aborted or out of time.
+- The ids made up for `codex exec` tool calls that have none are camelCase, such as `commandExecution:Bash`, as on a session.
+- A Claude session that fails to open leaves no CLI running.
+- An MCP question is cancelled as soon as its Claude or Codex turn is being stopped. A late answer could still reach the CLI.
+- Stopping a Claude `compact()` from its last `onUsage` leaves the session open, as a stop just before it does.
+- An abort in the last moment of opening an agy, OpenCode, Hermes or Grok session rejects. It could answer with a session that was already closed.
+- `apply` for agy and Grok answers `cli_not_found` when the CLI is missing.
+- `apply("codex")` refuses with `unsupported_installation` when Codex's doctor names no update action for the install. It used to run `codex update` anyway.
+- `ProviderUpdateStatus` has the new field `canApply`. Code that builds that type must set it.
+- A Hermes turn that waits for a continuation keeps its place. Another turn asked for at that moment could run beside it, and one got the other's text.
+- Two Grok sessions open on one conversation can't run turns at the same time. The second rejects with code `session_busy`, as on the other providers. Resuming one waits for a session of this process that is still closing on it.
+- After a compaction on OpenCode, `usage` no longer shows the size from before it.
+- `deleteAgySession` removes a link that stands for a conversation's file, and leaves what it leads to. It used to report success and leave the link.
+- A relative `cwd` is resolved as the session opens, for the images of later turns too.
+- Output that agy sends by itself reaches `onContinuation` again after a cancelled turn. It used to be dropped until the next prompt.
+- Nothing an ACP agent still sends of a turn reaches the host once the turn is being stopped. agy's text and tool calls did, and so did OpenCode's subagent updates.
+- `deleteHermesSession`, and an ephemeral Hermes session, use the `spawnFn` they are given. They used to start `hermes` themselves unless `exec` was given.
+- A Hermes MCP tool keeps the name Hermes gave it when its server's name can't go into `mcp__server__tool` unambiguously, as on the other providers.
+- A Claude or Grok turn given `imagePaths`, a `model` or an `effort` rejects with `kind: "invalid_request"`. They used to be ignored.
+- Changing a snapshot that a callback received, or the `usage` of a result, no longer affects what is reported later.
+- A Codex turn that is stopped just as it starts settles once Codex has confirmed the stop. The next turn could start beside it.
+- The exported `ClaudeTurnTranslator` no longer has `resultSeen`, `awaitingFollowUp`, `followUpMayBeAbsorbed`, `compacted` and `liveAgentTaskIds`.
+- An isolated Codex fork also fails on a tool that Codex only lists among the turn's items.
+- Codex items that no event told of are reported as the turn ends, and a missing answer is taken from them. One that Codex repeats is reported once.
+- After a compaction on Codex, `usage` no longer shows the size from before it.
+- When the library itself fails on what a CLI sent, the turn rejects with code `internal_error` and the session closes. The turn could hang, or miss events.
+- On Windows, a CLI that isn't on `PATH` rejects with `MissingCliError`. A program of the same name in the working folder used to run.
+- An update check of a CLI that isn't installed stops looking up its latest version.
+- A turn, `compact()` or resuming run on Codex rejects with code `session_busy` while another turn of this process runs on the same thread, as on every other provider. Resuming a thread waits for a session of this process that is still closing on it.
+- A final answer or tool call that Codex only lists at the end of a turn, without an id, is reported too.
+- An isolated Codex run reports a repeated message once and calls `onSessionId` once. When the library fails on its output, it rejects with code `internal_error`. That used to crash the host.
+- When the library fails on something Claude Code sent, the turn rejects with code `internal_error`. It used to be `process_exited`, and a failure as a turn settled could leave it hanging.
+- An empty `executablePath`, `model` or `effort` counts as left out, on every provider. An isolated Claude run accepts an empty `mcpServers`.
+- `listAgyModels`, `listOpencodeModels` and `listHermesModels` reject with the provider's own error when the CLI exits or refuses a request while they read. It used to be a plain one.
+- A Hermes `compact()` that Hermes stopped short fires `onCompactionFailed`, and rejects with code `compaction_failed`.
+- `apply` for Codex and agy doesn't start the updater of a CLI that isn't there.
+- `listHermesModels` deletes its session through the `spawnFn` it is given. It used to start `hermes` on this machine.
+- Agy's data folders are fixed as it is started. Changing `env`, or this process's folder, before a session or a model listing had ended could make the cleanup look in another profile.
+- Output that agy sends by itself also reaches `onContinuation` when the turn after a cancelled one failed before its prompt went out.
+- A session id that an OpenCode subagent only quotes is no longer taken for a subagent of its own. The turn could wait 10 minutes for it.
+- Changing the `input` of a tool call in a callback, or of a permission request, no longer changes what the runner goes by.
+- When one of a turn's settings won't go back, the others still do, and the session closes. On Hermes a refused effort could leave the saved session on the turn's `mode`, which may let it edit without asking.
+- Closing a Hermes session while a turn's model goes back still asks `onPermissionRequest` about an expensive model, for up to 10 seconds. It used to decline, which left the turn's model on the saved session.
+- An agy turn stops waiting when a subagent has reported and agy says nothing about it for 2 minutes. It could wait forever.
+- A network failure that a CLI names only in its message, such as `ECONNREFUSED` or `fetch failed`, is `retryable`.
+- An isolated Hermes session or turn refuses a `mode`, as on agy and OpenCode.
+- Changing `session.models` on Grok no longer affects the model that `usage` names.
+- Stopping a CLI also kills a process it started that ignores SIGTERM and holds none of its pipes. Such a process adds up to 2 seconds to the stop. It used to live on.
+- A to-do call on OpenCode, Grok and Hermes is a `TodoWrite` with `planItems` when it carries the whole list. Otherwise it keeps the CLI's own name.
+- A permission request that OpenCode sends between turns no longer affects a later call with the same id.
+- An npm copy of Codex or OpenCode inside a global package of the same name is no longer taken for the global one.
+- An empty CLI path in the update service means the default.
+- Of two `runCodex` calls that resume one thread at once, the second rejects with code `session_busy` before Codex hears of it. Both used to send `thread/resume`.
+- Opening a Codex session on a saved thread with a `model`, `appendSystemPrompt`, `config` or `dangerouslyBypassApprovalsAndSandbox` rejects with code `session_busy` while a turn of this process runs there.
+- `getCatalog` rejects at once on an abort when a host's own reader of any provider ignores the signal.
+- An empty CLI path in the model catalog's config means the default.
+- `isCurrent()` on an agy process is `false` when the tool descriptions of its MCP servers are over 16 MiB together.
+- When one of a Hermes turn's settings is refused, the session's `onPermissionRequest` is asked about putting the others back. The turn's was asked, and a stopped turn's session could close over it.
+- `onSessionId` fires as every Claude turn starts. From the second turn on it could wait for the result, or never come.
+- `SessionStateError` has the reason as its `cause` when the session closed by itself, on every provider. Only Claude did.
+- `paths` in a Grok permission request also has the file that only the call's input names.
+- An update check of an OpenCode 1.x stops looking up the newest 2.x.
+- An empty `mode` or `serviceTier` counts as left out.
+- A `usage_update` without a token count is ignored on every ACP provider. Some reported 0 tokens.
+- `CLAUDE_CONTEXT_WINDOWS` holds two models. `contextWindowForModel` answers the same as before.
+- `forkOpencodeSession`, `deleteOpencodeSession` and `forkAgySession` reject with `TimeoutError` after 60 seconds in all. Only their single requests used to have a limit.
+- A Hermes version such as `0.24.0rc1` has update status `version_unavailable`. It used to count as `0.24.0`.
+
+### Added
+
+- `agentId` on OpenCode's tool uses, results and permission requests names the subagent that made the call. Two subagents can use the same `callId`.
+- `AgentSteerOptions`, and `onDiagnostic` for `listAgyModels`.
+- `accept` in what an update service's `fetchText` gets. OpenCode's check asks npm for the short form of its document.
+- An `AgyStepReader` may answer with a promise.
+- `AgyAuthError` is an `AgyTurnError` too.
+- `discoveryError` on a model catalog says why the CLI's own list could not be read.
+- `onDiagnostic` for `listOpencodeModels`, as `listHermesModels` has.
+- `clis` for the model catalog and the update service, which holds each CLI's path, environment and model under the provider's name.
+- `CLAUDE_MIN_VERSION`, and the types `CliLaunchOptions`, `CliOptions`, `ModelCatalogCli` and `ModelCatalogClis`.
+- `timeoutMs` for `forkAgySession`, `forkOpencodeSession` and `deleteOpencodeSession`, and `signal` for `deleteAgySession` and `deleteClaudeSession`.
+- `preTokens` in `onCompaction` on agy when it announces a compaction, and on OpenCode.
+- `imagePaths`, `model`, `effort` and `onPermissionRequest` in `AgentTurnOptions`, and `turnSettings` in `ProviderCapabilities`. Code that builds that type must set it.
+- `signal` in the options that `fetchText` and `fetchRedirect` of the update service receive.
+- `paths` in the permission requests of agy, OpenCode and Grok, when the CLI names the files.
+- `CodexTurnErrorOptions`.
+- `interruptGraceMs` for Grok, and `GROK_INTERRUPT_GRACE_MS`.
+- `ForkHermesSessionOptions` and `DeleteHermesSessionOptions`.
+- `JsonRpcError` and `ProcessExitedError`, which a Codex client's `request` rejects with.
+- `AGY_MIN_VERSION`, `AGY_REPLY_QUIET_MS`, and the types `ContinuationOutcome`, `AcpMcpServer`, `AcpStdioMcpServer`, `AcpRemoteMcpServer`, `AcpModelDescriptor` and `DeleteAgySessionOptions`.
+- `canApply` on an update status, which says whether `apply` would do anything for the install.
+- `effort` and `appendSystemPrompt` for Codex, as on the other providers.
+- `signal` for `createClaudeSession`.
+- `steerGraceMs` for Claude.
+- `error.with(changes)` on `ProviderTurnError`, which copies an error with some of it changed.
+- `GrokTurnError`, `MissingFolderError`, `SessionStateError` and `SteerOutcomeUnknownError`.
+- `stopReason` and `text` on `ProviderTurnError`.
+- `AgentSession`, the type every session shares, with optional `steer` and `compact`. The options of `compact()` are optional for every provider.
+- `multiTurn`, `steering` and `compaction` in `ProviderCapabilities`. Code that builds that type must set them.
+- `listAgyModels` and `listOpencodeModels`.
+- `claudeEnv`, `opencodeEnv` and `hermesEnv` for the model catalog, and `effortsKnown` on a model.
+- `startAgyProcess`, which keeps an agy process open between sessions.
+- `eagerMcpServers` for agy.
+- `getCatalog(provider, cwd, { signal })`, which stops the CLI being asked.
+- One options object for `listAgyModels`, `listOpencodeModels` and `listHermesModels`, as `listGrokModels` takes.
+- `signal` in the options of `HermesExec`.
+- `forkCodexThread(threadId, options)`, as the other fork functions are called.
+- `signal` for `createCodexAppServerSession` and every `list*Models` function.
+- `claudeEnv`, `codexEnv`, `agyEnv`, `opencodeEnv` and `hermesEnv` for the update service, and `platform` in its dependencies.
+
+## 0.11.0
+
+- Every Claude session needs Claude Code 2.1.327, which takes `settings` and MCP servers over stdin. An older one exits at startup.
+- agy sessions can be forked, which needs agy 1.5.23.
+- The provider types gained `"grok"`. An exhaustive switch over a provider needs a `"grok"` case.
+- `checkAll()` returns six statuses.
+
+## 0.10.0
+
+- The provider types gained `"opencode"` and `"hermes"`. An exhaustive switch over a provider needs a case for each.
+- `checkAll()` returns five statuses.
+
+## 0.9.0
+
+- `ProviderUpdateServiceDeps.resolveAgyInstall` resolves to an `AgyInstall` object instead of a string. The object is `{ kind: "native" }`, `{ kind: "homebrew", cask, brew }` or `{ kind: "unknown" }`.
+
+## 0.8.0
+
+- The provider types gained `"agy"`. These are `AgentProvider`, `ModelCatalogProvider`, `ProviderUpdateProvider` and `BackgroundAgentInfo.provider`. An exhaustive switch over a provider needs an `"agy"` case.
+- `checkAll()` returns three statuses.

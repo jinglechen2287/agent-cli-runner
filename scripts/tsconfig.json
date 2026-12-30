@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    // Plain JavaScript: what is not annotated is taken as it comes.
+    "noImplicitAny": false,
+    "useUnknownInCatchVariables": false
+  },
+  "include": ["*.mjs"]
+}

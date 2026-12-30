@@ -1,21 +1,22 @@
 import { describe, expect, it } from "vitest";
-import {
-  acpFinalUsage,
-  acpPlanToolUse,
-  acpUsage,
-  isTerminalToolStatus,
-  mergeAcpToolCall,
-  permissionOptions,
-  pickPermissionOption,
-} from "../src/acp-items.js";
+import { acpFinalUsage, readAcpUpdate, acpUsage, isTerminalToolStatus, mergeAcpToolCall } from "../src/acp/items.js";
+import { permissionOptions } from "../src/acp/permission.js";
 
 describe("mergeAcpToolCall", () => {
   it("merges updates, later fields winning, and keeps fields an ACP null leaves alone", () => {
     const started = mergeAcpToolCall(undefined, {
-      toolCallId: "c1", name: "shell", kind: "execute", title: "shell", status: "pending", rawInput: {},
+      toolCallId: "c1",
+      name: "shell",
+      kind: "execute",
+      title: "shell",
+      status: "pending",
+      rawInput: {},
     })!;
     const running = mergeAcpToolCall(started, {
-      toolCallId: "c1", status: "in_progress", title: "ls", rawInput: { command: "ls" },
+      toolCallId: "c1",
+      status: "in_progress",
+      title: "ls",
+      rawInput: { command: "ls" },
       locations: [{ path: "/tmp" }, "junk"],
     })!;
     const done = mergeAcpToolCall(running, { toolCallId: "c1", status: "completed", rawOutput: { output: "a" } })!;
@@ -39,8 +40,13 @@ describe("mergeAcpToolCall", () => {
 
 describe("isTerminalToolStatus", () => {
   it("is true for completed and failed only", () => {
-    expect(["completed", "failed", "pending", "in_progress", undefined].map(isTerminalToolStatus))
-      .toEqual([true, true, false, false, false]);
+    expect(["completed", "failed", "pending", "in_progress", undefined].map(isTerminalToolStatus)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
   });
 });
 
@@ -56,19 +62,71 @@ describe("permission options", () => {
   it("keeps the well-formed options", () => {
     expect(options.map((option) => option.optionId)).toEqual(["once", "always", "reject"]);
   });
-
-  it("picks by kind, falling back from an always kind to its once kind", () => {
-    expect(pickPermissionOption(options, "allow_once")).toBe("once");
-    expect(pickPermissionOption(options, "reject_always")).toBe("reject");
-    expect(pickPermissionOption(options.slice(0, 1), "reject_once")).toBeUndefined();
-  });
 });
 
-describe("acpPlanToolUse", () => {
-  it("reports a plan update as a TodoWrite snapshot", () => {
-    expect(acpPlanToolUse("s1", {
-      entries: [{ content: "Read", status: "completed" }, { content: "Write", status: "in_progress" }],
-    })).toMatchObject({ callId: "s1:plan", name: "TodoWrite", summary: "1/2 steps completed" });
+describe("readAcpUpdate", () => {
+  it.each([
+    [
+      { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Hi" } },
+      { kind: "text", text: "Hi", messageId: "m1" },
+    ],
+    [
+      { sessionUpdate: "agent_message_chunk", content: "junk" },
+      { kind: "text", text: "" },
+    ],
+    [
+      { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Hm" } },
+      { kind: "thought", text: "Hm" },
+    ],
+    [
+      { sessionUpdate: "tool_call", toolCallId: "t1" },
+      { kind: "tool", id: "t1", starts: true, fields: { sessionUpdate: "tool_call", toolCallId: "t1" } },
+    ],
+    [
+      { sessionUpdate: "tool_call_update" },
+      { kind: "tool", id: undefined, starts: false, fields: { sessionUpdate: "tool_call_update" } },
+    ],
+    [
+      { sessionUpdate: "plan", entries: [] },
+      { kind: "plan", use: undefined },
+    ],
+    [
+      { sessionUpdate: "usage_update", used: 1, size: 0 },
+      { kind: "context", context: { used: 1 } },
+    ],
+    [
+      { sessionUpdate: "usage_update", size: 9 },
+      { kind: "other", name: "usage_update", fields: { sessionUpdate: "usage_update", size: 9 } },
+    ],
+    [
+      { sessionUpdate: "config_option_update", configOptions: [] },
+      { kind: "settings", configOptions: [] },
+    ],
+    [{}, { kind: "other", name: "", fields: {} }],
+  ])("reads %j", (update, output) => {
+    expect(readAcpUpdate("s1", update)).toEqual(output);
+  });
+
+  it("reads a plan as a TodoWrite snapshot of the whole of it", () => {
+    const entries = [
+      { content: "Read", status: "completed", priority: "high" },
+      { content: "Edit", status: "in_progress", priority: "high" },
+      { content: "Test", status: "pending", priority: "low" },
+    ];
+    expect(readAcpUpdate("s1", { sessionUpdate: "plan", entries })).toEqual({
+      kind: "plan",
+      use: {
+        callId: "s1:plan",
+        name: "TodoWrite",
+        summary: "1/3 steps completed",
+        planItems: [
+          { text: "Read", status: "completed" },
+          { text: "Edit", status: "in_progress" },
+          { text: "Test", status: "pending" },
+        ],
+        input: { entries },
+      },
+    });
   });
 });
 
@@ -87,8 +145,15 @@ describe("usage", () => {
   it("takes the prompt result's counts, adding thought tokens when output leaves them out", () => {
     const last = acpUsage({ used: 100, size: 1000 }, "m");
     const response = { usage: { inputTokens: 7, cachedReadTokens: 3, outputTokens: 5, thoughtTokens: 2 } };
-    expect(acpFinalUsage(last, response.usage, "m")).toMatchObject({ inputTokens: 7, cachedInputTokens: 3, outputTokens: 5 });
-    expect(acpFinalUsage(last, response.usage, "m", { addThoughtTokens: true })).toMatchObject({ outputTokens: 7, contextTokens: 100 });
+    expect(acpFinalUsage(last, response.usage, "m")).toMatchObject({
+      inputTokens: 7,
+      cachedInputTokens: 3,
+      outputTokens: 5,
+    });
+    expect(acpFinalUsage(last, response.usage, "m", { addThoughtTokens: true })).toMatchObject({
+      outputTokens: 7,
+      contextTokens: 100,
+    });
   });
 
   it("keeps the last snapshot when the prompt reported no usage", () => {

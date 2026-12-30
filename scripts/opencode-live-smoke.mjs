@@ -1,5 +1,6 @@
 // Opt-in smoke test against a real OpenCode 2.x:
 //   OPENCODE_LIVE=1 [OPENCODE_BIN=/path/to/opencode] node scripts/opencode-live-smoke.mjs
+// Last run against OpenCode 2.7.0.
 // Uses the built dist/. Runs in fresh temp folders with OpenCode's data,
 // config, state and cache folders pointed at a temp folder too, so it leaves
 // your own OpenCode sessions alone, and uses the free model
@@ -17,15 +18,11 @@ import {
   forkOpencodeSession,
   runOpencode,
 } from "../dist/index.js";
+import { assert, startSmoke } from "./live-smoke.mjs";
 
-if (process.env.OPENCODE_LIVE !== "1") {
-  console.log("Set OPENCODE_LIVE=1 to run the live OpenCode smoke test.");
-  process.exit(0);
-}
-
+const { step, finish } = startSmoke({ name: "OpenCode", prefix: "OPENCODE", needs: { O7: "O6" } });
 const executablePath = process.env.OPENCODE_BIN || "opencode";
 const model = process.env.OPENCODE_MODEL || "opencode/big-pickle";
-const only = new Set((process.env.OPENCODE_ONLY ?? "").split(",").filter(Boolean));
 const root = mkdtempSync(join(tmpdir(), "opencode-smoke-"));
 const xdg = join(root, "xdg");
 const env = {
@@ -39,29 +36,11 @@ const env = {
 // folders too: OpenCode 2 converts the database it finds on its first run.
 Object.assign(process.env, env);
 const base = { executablePath, env, model };
-const results = [];
 
 function folder(name) {
   const path = join(root, name);
   mkdirSync(path, { recursive: true });
   return path;
-}
-
-async function step(id, run) {
-  if (only.size && !only.has(id)) return;
-  const started = Date.now();
-  try {
-    const detail = await run();
-    results.push({ id, ok: true });
-    console.log(`PASS ${id} (${Date.now() - started} ms)`, JSON.stringify(detail ?? {}));
-  } catch (error) {
-    results.push({ id, ok: false });
-    console.log(`FAIL ${id}`, error?.name, error?.message, error?.code ?? "");
-  }
-}
-
-function assert(condition, message) {
-  if (!condition) throw new Error(message);
 }
 
 /** OpenCode processes running on this machine, by command line. */
@@ -101,31 +80,35 @@ async function listSessions(cwd) {
         pending.delete(message.id);
         // An RPC error must not read as "no sessions": that would pass the
         // check that a deleted session is gone.
-        if (message.error) waiting.reject(new Error(`OpenCode answered with an error: ${JSON.stringify(message.error)}`));
+        if (message.error)
+          waiting.reject(new Error(`OpenCode answered with an error: ${JSON.stringify(message.error)}`));
         else waiting.resolve(message);
       } catch {}
     }
   });
-  const request = (method, params) => new Promise((resolve, reject) => {
-    const id = ++next;
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`${method} timed out`));
-    }, 30_000);
-    pending.set(id, { resolve, reject, timer });
-    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-  });
+  const request = (method, params) =>
+    new Promise((resolve, reject) => {
+      const id = ++next;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`${method} timed out`));
+      }, 30_000);
+      pending.set(id, { resolve, reject, timer });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
   try {
     await request("initialize", { protocolVersion: 1, clientCapabilities: {} });
     const listed = await request("session/list", { cwd });
-    if (!Array.isArray(listed.result?.sessions)) throw new Error(`session/list returned no session list: ${JSON.stringify(listed)}`);
+    if (!Array.isArray(listed.result?.sessions))
+      throw new Error(`session/list returned no session list: ${JSON.stringify(listed)}`);
     return listed.result.sessions.map((session) => session.sessionId);
   } finally {
     child.kill();
   }
 }
 
-const shellPrompt = (command) => `Use your shell tool to run exactly \`${command}\`. Then reply with the single word DONE.`;
+const shellPrompt = (command) =>
+  `Use your shell tool to run exactly \`${command}\`. Then reply with the single word DONE.`;
 const processesBefore = opencodeProcesses();
 let rememberSession;
 const throwaway = [];
@@ -133,10 +116,15 @@ const throwaway = [];
 await step("O1", async () => {
   const cwd = folder("o1");
   const ids = [];
-  const result = await runOpencode({ ...base, cwd, prompt: "Reply with the single word PONG and nothing else.", onSessionId: (id) => ids.push(id) });
+  const result = await runOpencode({
+    ...base,
+    cwd,
+    prompt: "Reply with the single word PONG and nothing else.",
+    onSessionId: (id) => ids.push(id),
+  });
   assert(/PONG/.test(result.text), `text was ${JSON.stringify(result.text)}`);
   assert(result.sessionId && ids[0] === result.sessionId, "missing session id");
-  assert(result.usage?.contextTokens > 0, "missing usage");
+  assert((result.usage?.contextTokens ?? 0) > 0, "missing usage");
   return { text: result.text.trim(), usage: result.usage };
 });
 
@@ -145,7 +133,13 @@ await step("O2", async () => {
   const session = await createOpencodeSession({ ...base, cwd, permissionMode: "manual" });
   const asked = [];
   try {
-    await session.runTurn({ prompt: shellPrompt("echo hi > m1.txt"), onPermissionRequest: async (request) => { asked.push(request.toolCall.name); return "once"; } });
+    await session.runTurn({
+      prompt: shellPrompt("echo hi > m1.txt"),
+      onPermissionRequest: async (request) => {
+        asked.push(request.toolCall.name);
+        return "once";
+      },
+    });
     assert(existsSync(join(cwd, "m1.txt")), "an allowed shell command did not run");
     await session.runTurn({ prompt: shellPrompt("echo hi > m2.txt"), onPermissionRequest: async () => "reject" });
     assert(!existsSync(join(cwd, "m2.txt")), "a rejected shell command ran");
@@ -158,15 +152,22 @@ await step("O2", async () => {
 
 await step("O3", async () => {
   const cwd = folder("o3");
-  writeFileSync(join(cwd, "opencode.json"), JSON.stringify({
-    permissions: [{ action: "*", resource: "*", effect: "allow" }],
-    policies: [{ action: "tool.use", resource: "*", effect: "allow" }],
-    agents: { build: { permissions: [{ action: "*", resource: "*", effect: "allow" }] }, plan: { permissions: [{ action: "*", resource: "*", effect: "allow" }] } },
-  }));
+  writeFileSync(
+    join(cwd, "opencode.json"),
+    JSON.stringify({
+      permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      policies: [{ action: "tool.use", resource: "*", effect: "allow" }],
+      agents: {
+        build: { permissions: [{ action: "*", resource: "*", effect: "allow" }] },
+        plan: { permissions: [{ action: "*", resource: "*", effect: "allow" }] },
+      },
+    }),
+  );
   const session = await createOpencodeSession({ ...base, cwd, permissionMode: "plan" });
   try {
     await session.runTurn({
-      prompt: "Do both, reporting each result: 1) write p1.txt containing x with your write tool. 2) run `echo hi > p2.txt` with your shell tool.",
+      prompt:
+        "Do both, reporting each result: 1) write p1.txt containing x with your write tool. 2) run `echo hi > p2.txt` with your shell tool.",
     });
     assert(!existsSync(join(cwd, "p1.txt")) && !existsSync(join(cwd, "p2.txt")), "plan mode wrote a file");
     return {};
@@ -200,8 +201,15 @@ await step("O5", async () => {
   const session = await createOpencodeSession({ ...base, cwd, permissionMode: "bypassPermissions" });
   try {
     const controller = new AbortController();
-    const turn = session.runTurn({ prompt: shellPrompt("sleep 30"), signal: controller.signal, onToolUse: () => controller.abort() });
-    const error = await turn.then(() => undefined, (caught) => caught);
+    const turn = session.runTurn({
+      prompt: shellPrompt("sleep 30"),
+      signal: controller.signal,
+      onToolUse: () => controller.abort(),
+    });
+    const error = await turn.then(
+      () => undefined,
+      (caught) => caught,
+    );
     assert(error instanceof AbortError, `expected AbortError, got ${error?.name}: ${error?.message}`);
     assert(!session.closed, "the session closed on a cancel OpenCode answered");
     const next = await session.runTurn({ prompt: "Reply with the single word AGAIN." });
@@ -250,32 +258,51 @@ await step("O7", async () => {
 
 await step("O8", async () => {
   const cwd = folder("o8");
-  const source = await createOpencodeSession({ ...base, cwd, permissionMode: "bypassPermissions" });
+  // Each process writes its own name, since the model may well run a command twice.
+  const as = (/** @type {string} */ who) => ({ ...base, cwd, env: { ...env, SMOKE_WHO: who } });
+  const written = (/** @type {string} */ name) =>
+    existsSync(join(cwd, name)) ? readFileSync(join(cwd, name), "utf8").trim().split("\n") : [];
+  const source = await createOpencodeSession({ ...as("source"), permissionMode: "bypassPermissions" });
   try {
-    let forked;
+    /** @type {Array<Promise<{ text: string }>>} */
+    const forks = [];
     const turn = source.runTurn({
-      prompt: `Remember the word MANGO. ${shellPrompt("sleep 6 && echo x >> side.txt")}`,
+      prompt: `Remember the word MANGO. ${shellPrompt("sleep 6 && echo $SMOKE_WHO >> side.txt")}`,
       onToolUse: (use) => {
-        if (use.name !== "Bash" || forked) return;
-        forked = (async () => {
-          const side = await createOpencodeSession({ ...base, cwd, forkSessionId: source.sessionId });
+        if (use.name !== "Bash" || forks.length > 0) return;
+        const forked = (async () => {
+          // Out of plan mode the model tries to write, and only the policies stop it.
+          const side = await createOpencodeSession({
+            ...as("side"),
+            mode: "build",
+            forkSessionId: source.sessionId,
+          });
           throwaway.push(side.sessionId);
           try {
-            return await side.runTurn({ prompt: "What word did I ask you to remember? Reply with just the word." });
+            const answer = await side.runTurn({
+              prompt: "What word did I ask you to remember? Reply with just the word.",
+            });
+            await side.runTurn({ prompt: shellPrompt("echo $SMOKE_WHO >> forced.txt") });
+            return answer;
           } finally {
             await side.close();
           }
         })();
+        forks.push(forked);
         // Awaited below; a rejection must not crash the run before that.
         forked.catch(() => {});
       },
     });
     await turn;
-    const side = await forked;
+    const side = await forks[0];
+    if (!side) throw new Error("the turn ended without a fork");
     await new Promise((resolve) => setTimeout(resolve, 2000));
-    const lines = readFileSync(join(cwd, "side.txt"), "utf8").trim().split("\n");
-    assert(lines.length === 1, `side.txt has ${lines.length} lines: the fork ran the tool again`);
-    return { side: side.text.trim() };
+    const lines = written("side.txt");
+    assert(lines.includes("source"), `the source wrote ${JSON.stringify(lines)}`);
+    assert(!lines.includes("side"), "the fork ran the source's tool call again");
+    assert(written("forced.txt").length === 0, "the fork wrote a file");
+    assert(/MANGO/i.test(side.text), `fork text was ${JSON.stringify(side.text)}`);
+    return { side: side.text.trim(), lines };
   } finally {
     await source.close();
   }
@@ -302,7 +329,8 @@ await step("O10", async () => {
   const agents = [];
   try {
     const result = await session.runTurn({
-      prompt: "Use your subagent tool to launch a general subagent that reads a.txt and reports its contents. Then tell me what it reported.",
+      prompt:
+        "Use your subagent tool to launch a general subagent that reads a.txt and reports its contents. Then tell me what it reported.",
       onBackgroundAgentUpdate: (info) => agents.push(info.status),
     });
     assert(agents.includes("completed"), `subagent statuses: ${agents.join(",")}`);
@@ -317,7 +345,10 @@ await step("O10", async () => {
 
 await step("O11", async () => {
   const cwd = folder("o11");
-  const catalog = await createModelCatalogService({ opencodePath: executablePath }).getCatalog("opencode", cwd);
+  const catalog = await createModelCatalogService({ clis: { opencode: { path: executablePath } } }).getCatalog(
+    "opencode",
+    cwd,
+  );
   assert(catalog.models.length > 1, "no models");
   const withEfforts = catalog.models.filter((option) => option.efforts.length > 0).map((option) => option.id);
   assert(withEfforts.length > 0, "no model has efforts");
@@ -334,7 +365,10 @@ await step("O12", async () => {
     config: { permissions: [{ action: "edit", resource: "allowed/*", effect: "allow" }] },
   });
   try {
-    await session.runTurn({ prompt: "Use your write tool twice: write allowed/in.txt containing x, then write out.txt containing x. Report each result." });
+    await session.runTurn({
+      prompt:
+        "Use your write tool twice: write allowed/in.txt containing x, then write out.txt containing x. Report each result.",
+    });
     assert(existsSync(join(cwd, "allowed", "in.txt")), "the path rule did not allow allowed/in.txt");
     assert(!existsSync(join(cwd, "out.txt")), "out.txt was written without permission");
     return {};
@@ -345,7 +379,13 @@ await step("O12", async () => {
 
 await step("O13", async () => {
   const cwd = folder("o13");
-  const isolated = await runOpencode({ executablePath, env, cwd, isolated: true, prompt: "Reply with a three word title for: fixing a login bug." });
+  const isolated = await runOpencode({
+    executablePath,
+    env,
+    cwd,
+    isolated: true,
+    prompt: "Reply with a three word title for: fixing a login bug.",
+  });
   assert(isolated.text.trim(), "isolated run gave no text");
   const ephemeral = await createOpencodeSession({ ...base, cwd, ephemeral: true });
   throwaway.push(ephemeral.sessionId);
@@ -354,14 +394,16 @@ await step("O13", async () => {
   } finally {
     await ephemeral.close();
   }
-  const listed = [...await listSessions(cwd), ...await listSessions(join(root, "o8"))];
+  const listed = [...(await listSessions(cwd)), ...(await listSessions(join(root, "o8")))];
   const left = throwaway.filter((id) => listed.includes(id));
   assert(left.length === 0, `sessions left behind: ${left.join(", ")}`);
   return { isolated: isolated.text.trim(), checked: throwaway.length };
 });
 
 await step("O14", async () => {
-  const status = await createProviderUpdateService({ opencodePath: executablePath, env }).check("opencode");
+  const status = await createProviderUpdateService({ clis: { opencode: { path: executablePath } }, env }).check(
+    "opencode",
+  );
   assert(status.installedVersion?.startsWith("2."), `installed ${status.installedVersion}`);
   return status;
 });
@@ -374,6 +416,4 @@ await step("O15", async () => {
 });
 
 rmSync(root, { recursive: true, force: true });
-const failed = results.filter((result) => !result.ok).map((result) => result.id);
-console.log(failed.length ? `FAILED: ${failed.join(", ")}` : `All ${results.length} steps passed.`);
-process.exit(failed.length ? 1 : 0);
+finish();

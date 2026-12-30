@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { AbortError } from "../src/errors.js";
-import { deleteOpencodeSession, forkOpencodeSession } from "../src/opencode-fork.js";
-import { createOpencodeSession } from "../src/opencode-session.js";
+import { AbortError, TimeoutError } from "../src/errors.js";
+import { deleteOpencodeSession, forkOpencodeSession } from "../src/opencode/fork.js";
+import { createOpencodeSession } from "../src/opencode/session.js";
 import { FORK, fakeOpencode, SESSION } from "./helpers/fake-opencode.js";
 
 describe("forkOpencodeSession", () => {
@@ -10,7 +10,11 @@ describe("forkOpencodeSession", () => {
     const opencode = fakeOpencode();
     const id = await forkOpencodeSession(SESSION, { cwd: "/tmp/project", spawnFn: opencode.spawnFn });
     expect(id).toBe(FORK);
-    expect(opencode.method("session/fork")[0]?.params).toEqual({ sessionId: SESSION, cwd: resolve("/tmp/project"), mcpServers: [] });
+    expect(opencode.method("session/fork")[0]?.params).toEqual({
+      sessionId: SESSION,
+      cwd: resolve("/tmp/project"),
+      mcpServers: [],
+    });
     expect(opencode.method("session/close")[0]?.params).toEqual({ sessionId: FORK });
     expect(opencode.method("session/delete")).toHaveLength(0);
     expect(opencode.child.kill).toHaveBeenCalled();
@@ -23,8 +27,9 @@ describe("forkOpencodeSession", () => {
     turn.catch(() => {});
     try {
       const forker = fakeOpencode();
-      await expect(forkOpencodeSession(SESSION, { cwd: "/tmp/project", spawnFn: forker.spawnFn }))
-        .rejects.toMatchObject({ code: "session_busy" });
+      await expect(
+        forkOpencodeSession(SESSION, { cwd: "/tmp/project", spawnFn: forker.spawnFn }),
+      ).rejects.toMatchObject({ code: "session_busy" });
       expect(forker.requests).toHaveLength(0);
     } finally {
       await session.close();
@@ -56,14 +61,18 @@ describe("forkOpencodeSession", () => {
   it("stops a fork the caller aborts once OpenCode has started", async () => {
     const forker = fakeOpencode({ onRequest: (message) => message.method === "session/fork" });
     const controller = new AbortController();
-    const forking = forkOpencodeSession(SESSION, { cwd: "/tmp/project", spawnFn: forker.spawnFn, signal: controller.signal });
+    const forking = forkOpencodeSession(SESSION, {
+      cwd: "/tmp/project",
+      spawnFn: forker.spawnFn,
+      signal: controller.signal,
+    });
     await vi.waitFor(() => expect(forker.method("session/fork")).toHaveLength(1));
     controller.abort();
     await expect(forking).rejects.toBeInstanceOf(AbortError);
     expect(forker.child.kill).toHaveBeenCalled();
   });
 
-  it("rejects a fork aborted after OpenCode made the copy", async () => {
+  it("returns a copy that was already known when the caller aborted", async () => {
     const controller = new AbortController();
     const forker = fakeOpencode({
       onRequest(message, fake) {
@@ -73,8 +82,11 @@ describe("forkOpencodeSession", () => {
         return true;
       },
     });
-    await expect(forkOpencodeSession(SESSION, { cwd: "/tmp/project", spawnFn: forker.spawnFn, signal: controller.signal }))
-      .rejects.toBeInstanceOf(AbortError);
+    expect(
+      await forkOpencodeSession(SESSION, { cwd: "/tmp/project", spawnFn: forker.spawnFn, signal: controller.signal }),
+    ).toBe(FORK);
+    expect(controller.signal.aborted).toBe(true);
+    expect(forker.child.kill).toHaveBeenCalled();
   });
 
   it("hands OpenCode an absolute folder", async () => {
@@ -85,8 +97,9 @@ describe("forkOpencodeSession", () => {
 
   it("refuses an OpenCode that cannot fork", async () => {
     const opencode = fakeOpencode({ without: ["fork"] });
-    await expect(forkOpencodeSession(SESSION, { cwd: "/tmp/project", spawnFn: opencode.spawnFn }))
-      .rejects.toMatchObject({ code: "fork_unsupported" });
+    await expect(
+      forkOpencodeSession(SESSION, { cwd: "/tmp/project", spawnFn: opencode.spawnFn }),
+    ).rejects.toMatchObject({ code: "fork_unsupported" });
   });
 });
 
@@ -95,5 +108,27 @@ describe("deleteOpencodeSession", () => {
     const opencode = fakeOpencode();
     await deleteOpencodeSession(SESSION, { cwd: "/tmp/project", spawnFn: opencode.spawnFn });
     expect(opencode.method("session/delete")[0]?.params).toEqual({ sessionId: SESSION });
+  });
+});
+
+describe.each([
+  { name: "forkOpencodeSession", call: forkOpencodeSession, method: "session/fork" },
+  { name: "deleteOpencodeSession", call: deleteOpencodeSession, method: "session/delete" },
+])("the time limit of $name", ({ call, method }) => {
+  it("starts nothing with none left", async () => {
+    const opencode = fakeOpencode();
+    await expect(
+      call(SESSION, { cwd: "/tmp/project", spawnFn: opencode.spawnFn, timeoutMs: 0 }),
+    ).rejects.toBeInstanceOf(TimeoutError);
+    expect(opencode.requests).toHaveLength(0);
+  });
+
+  it("stops an OpenCode that doesn't answer in time", async () => {
+    const opencode = fakeOpencode({ onRequest: (message) => message.method === method });
+    await expect(
+      call(SESSION, { cwd: "/tmp/project", spawnFn: opencode.spawnFn, timeoutMs: 100 }),
+    ).rejects.toBeInstanceOf(TimeoutError);
+    expect(opencode.method(method)).toHaveLength(1);
+    expect(opencode.child.kill).toHaveBeenCalled();
   });
 });

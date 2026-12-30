@@ -1,5 +1,5 @@
 // Opt-in smoke test against the installed agy: AGY_LIVE=1 node scripts/agy-live-smoke.mjs
-// (or `bun scripts/agy-live-smoke.mjs`). Uses the built dist/, spends agy
+// (or `bun scripts/agy-live-smoke.mjs`). Last run against agy 1.6.6. Uses the built dist/, spends agy
 // quota, and runs in fresh temp folders with agy's default permission mode,
 // so every tool permission agy asks for is denied. Step S30 calls
 // apply("agy"), which runs `agy update` on a native install: skip it with
@@ -17,48 +17,34 @@ import {
   forkAgySession,
   runAgy,
 } from "../dist/index.js";
+import { assert, startSmoke } from "./live-smoke.mjs";
 
-if (process.env.AGY_LIVE !== "1") {
-  console.log("Set AGY_LIVE=1 to run the live agy smoke test.");
-  process.exit(0);
-}
-
-const only = new Set((process.env.AGY_ONLY ?? "").split(",").filter(Boolean));
-const results = [];
+const { step, finish } = startSmoke({ name: "agy", prefix: "AGY" });
 const cwd = mkdtempSync(join(tmpdir(), "agy-smoke-"));
 const conversations = join(homedir(), ".gemini", "antigravity-cli", "conversations");
 const count = () => readdirSync(conversations).length;
-
-async function step(id, run) {
-  if (only.size && !only.has(id)) return;
-  const started = Date.now();
-  try {
-    const detail = await run();
-    results.push({ id, ok: true, ms: Date.now() - started, detail });
-    console.log(`PASS ${id} (${Date.now() - started} ms)`, JSON.stringify(detail));
-  } catch (error) {
-    results.push({ id, ok: false, error: String(error?.stack ?? error) });
-    console.log(`FAIL ${id}`, error?.name, error?.message, error?.code ?? "");
-  }
-}
-
-function assert(condition, message) {
-  if (!condition) throw new Error(message);
-}
 
 let firstSession;
 
 await step("S3", async () => {
   const ids = [];
-  const result = await runAgy({ prompt: "Reply with the single word PONG and nothing else.", cwd, onSessionId: (id) => ids.push(id) });
+  const result = await runAgy({
+    prompt: "Reply with the single word PONG and nothing else.",
+    cwd,
+    onSessionId: (id) => ids.push(id),
+  });
   assert(/PONG/.test(result.text), `text was ${JSON.stringify(result.text)}`);
   assert(result.exitCode === 0 && result.sessionId && ids[0] === result.sessionId, "missing session id");
-  assert(result.usage?.contextWindow > 0 && result.usage.contextTokens > 0, "missing usage");
+  const { contextWindow = 0, contextTokens = 0 } = result.usage ?? {};
+  assert(contextWindow > 0 && contextTokens > 0, "missing usage");
   return { text: result.text.trim(), sessionId: result.sessionId, usage: result.usage };
 });
 
 await step("S6", async () => {
-  const session = await createAgySession({ cwd, appendSystemPrompt: "The secret word is PELICAN-42. When asked for the secret word, reply with only it." });
+  const session = await createAgySession({
+    cwd,
+    appendSystemPrompt: "The secret word is PELICAN-42. When asked for the secret word, reply with only it.",
+  });
   try {
     const result = await session.runTurn({ prompt: "What is the secret word?" });
     assert(result.text.includes("PELICAN-42"), `text was ${JSON.stringify(result.text)}`);
@@ -71,12 +57,19 @@ await step("S6", async () => {
 
 await step("S7", async () => {
   const error = await createAgySession({ cwd, resumeSessionId: "00000000-0000-4000-8000-000000000000" }).then(
-    async (session) => { await session.close(); return undefined; },
+    async (session) => {
+      await session.close();
+      return undefined;
+    },
     (caught) => caught,
   );
   assert(error instanceof AgyTurnError, `expected AgyTurnError, got ${error?.name}: ${error?.message}`);
   if (firstSession) {
-    const resumed = await createAgySession({ cwd, resumeSessionId: firstSession, appendSystemPrompt: "The secret word is PELICAN-42." });
+    const resumed = await createAgySession({
+      cwd,
+      resumeSessionId: firstSession,
+      appendSystemPrompt: "The secret word is PELICAN-42.",
+    });
     try {
       const result = await resumed.runTurn({ prompt: "Repeat the secret word once more." });
       assert(result.text.includes("PELICAN-42"), `resumed text was ${JSON.stringify(result.text)}`);
@@ -118,16 +111,28 @@ await step("S19", async () => {
   try {
     // Gemini can think for a minute before launching, and each subagent takes
     // as long again, so the budget is generous; on timeout, say what was open.
-    const result = await session.runTurn({
-      prompt: "Start two background subagents with invoke_subagent, both at once and without tools: subagent A writes a haiku about rivers, subagent B writes a haiku about mountains. Each reports its haiku back. Do not wait for them: end your turn now saying only STARTED. When each reports, repeat its haiku.",
-      timeoutMs: 420_000,
-      onBackgroundAgentUpdate: (info) => agents.set(info.id, info),
-    }).catch((error) => {
-      throw new Error(`${error.message}; subagents: ${JSON.stringify([...agents.values()].map((info) => info.status))}`);
-    });
-    const states = [...agents.values()].map((info) => ({ description: info.description, status: info.status, summary: info.summary?.slice(0, 50) }));
+    const result = await session
+      .runTurn({
+        prompt:
+          "Start two background subagents with invoke_subagent, both at once and without tools: subagent A writes a haiku about rivers, subagent B writes a haiku about mountains. Each reports its haiku back. Do not wait for them: end your turn now saying only STARTED. When each reports, repeat its haiku.",
+        timeoutMs: 420_000,
+        onBackgroundAgentUpdate: (info) => agents.set(info.id, info),
+      })
+      .catch((error) => {
+        throw new Error(
+          `${error.message}; subagents: ${JSON.stringify([...agents.values()].map((info) => info.status))}`,
+        );
+      });
+    const states = [...agents.values()].map((info) => ({
+      description: info.description,
+      status: info.status,
+      summary: info.summary?.slice(0, 50),
+    }));
     assert(agents.size >= 1, "no subagent was reported");
-    assert(states.every((state) => state.status === "completed"), `subagents still ${JSON.stringify(states)}`);
+    assert(
+      states.every((state) => state.status === "completed"),
+      `subagents still ${JSON.stringify(states)}`,
+    );
     return { text: result.text.trim().slice(0, 120), agents: states };
   } finally {
     await session.close();
@@ -139,7 +144,8 @@ await step("S20", async () => {
   const agents = new Map();
   try {
     const result = await session.runTurn({
-      prompt: "Use invoke_subagent to have a subagent write one sentence about the sea, without tools. Wait for its answer inside this turn, then reply with that sentence.",
+      prompt:
+        "Use invoke_subagent to have a subagent write one sentence about the sea, without tools. Wait for its answer inside this turn, then reply with that sentence.",
       timeoutMs: 420_000,
       onBackgroundAgentUpdate: (info) => agents.set(info.id, info),
     });
@@ -153,10 +159,16 @@ await step("S23", async () => {
   const session = await createAgySession({ cwd });
   try {
     const controller = new AbortController();
-    const turn = session.runTurn({ prompt: "Count slowly from 1 to 500, one number per line.", signal: controller.signal });
+    const turn = session.runTurn({
+      prompt: "Count slowly from 1 to 500, one number per line.",
+      signal: controller.signal,
+    });
     await new Promise((resolve) => setTimeout(resolve, 3000));
     controller.abort();
-    const error = await turn.then(() => undefined, (caught) => caught);
+    const error = await turn.then(
+      () => undefined,
+      (caught) => caught,
+    );
     assert(error instanceof AbortError, `expected AbortError, got ${error?.name}`);
     assert(!session.closed, "session closed after a clean cancel");
     const next = await session.runTurn({ prompt: "Reply with READY." });
@@ -188,7 +200,11 @@ await step("S26", async () => {
 
 await step("S27", async () => {
   const before = count();
-  const result = await runAgy({ prompt: "Give a three-word title for a chat about rivers. Reply with the title only.", cwd, isolated: true });
+  const result = await runAgy({
+    prompt: "Give a three-word title for a chat about rivers. Reply with the title only.",
+    cwd,
+    isolated: true,
+  });
   const after = count();
   assert(after === before, `conversations went from ${before} to ${after}`);
   return { title: result.text.trim(), conversations: { before, after } };
@@ -208,10 +224,19 @@ await step("S31", async () => {
   try {
     await source.runTurn({ prompt: "Remember this codeword: HERON. Reply with just OK." });
     let started;
-    const running = new Promise((resolve) => { started = resolve; });
-    const turn = source.runTurn({ prompt: "Run the shell command `sleep 40` in the foreground, wait for it, then reply DONE.", onToolUse: () => started() });
+    const running = new Promise((resolve) => {
+      started = resolve;
+    });
+    const turn = source.runTurn({
+      prompt: "Run the shell command `sleep 40` in the foreground, wait for it, then reply DONE.",
+      onToolUse: () => started(),
+    });
     let finished = false;
-    turn.finally(() => { finished = true; }).catch(() => {});
+    turn
+      .finally(() => {
+        finished = true;
+      })
+      .catch(() => {});
     await Promise.race([running, turn]);
     const side = await runAgy({ prompt: ask, cwd, forkSessionId: source.sessionId });
     assert(!finished, "the source finished before the side fork answered, so the fork was not made mid-turn");
@@ -236,6 +261,4 @@ await step("S30", async () => {
 });
 
 rmSync(cwd, { recursive: true, force: true });
-const failed = results.filter((result) => !result.ok);
-console.log(`\n${results.length - failed.length}/${results.length} live steps passed`);
-process.exit(failed.length ? 1 : 0);
+finish();

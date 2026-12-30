@@ -1,7 +1,7 @@
 {
   "name": "agent-cli-runner",
   "version": "0.11.0",
-  "description": "Stream Claude Code, Codex app-server, the Antigravity CLI (agy), OpenCode and Hermes Agent from Node or Bun: session resume, tools, usage, and abort/timeout handling.",
+  "description": "Stream Claude Code, Codex app-server, the Antigravity CLI (agy), OpenCode, Hermes Agent and Grok Build from Node or Bun: session resume, tools, usage, and abort/timeout handling.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -17,9 +17,12 @@
   ],
   "scripts": {
     "build": "tsup && node scripts/check-dist.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "oxlint",
     "test": "node scripts/check-test-paths.mjs && vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p scripts"
   },
   "engines": {
     "node": ">=18.14"
@@ -38,18 +41,22 @@
     "antigravity",
     "opencode",
     "hermes",
+    "grok",
     "acp"
   ],
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "oxlint": "^1.100.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "prettier": "3.10.3",
     "tsup": "^8.3.5",
     "typescript": "^5.7.2",
     "vitest": "^4.1.12"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.358",
-    "@anthropic-ai/sdk": ">=0.93.0",
+    "@anthropic-ai/sdk": ">=0.93.0 <2",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "zod": "^4.0.0"
   }

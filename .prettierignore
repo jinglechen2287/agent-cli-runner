@@ -1,0 +1,6 @@
+# The build, what pnpm writes, recordings, and prose, whose lines are paragraphs.
+dist
+pnpm-lock.yaml
+tests/fixtures
+*.md
+.claude
