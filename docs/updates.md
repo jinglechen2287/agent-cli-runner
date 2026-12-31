@@ -47,7 +47,7 @@ The runner removes the same variables from the environment as it does for a run.
 
 A check reports failures of commands, parsing and the network as a status. It never installs anything, and it caches nothing.
 
-Commands and network requests get 5 seconds each. `codex doctor --json` gets 30 seconds, because it checks the whole installation. `brew info` gets 30 seconds too. agy's release manifest gets 10 seconds.
+Commands and network requests get 5 seconds each. `codex doctor --json` gets 30 seconds, because it checks the whole installation. `brew info` gets 30 seconds too, and so does `hermes update --check`, which waits for GitHub. agy's release manifest gets 10 seconds.
 
 ### Whether `apply` can help
 

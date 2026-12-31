@@ -1,5 +1,6 @@
 // Opt-in smoke test against a real Hermes Agent 0.23.5+:
 //   HERMES_LIVE=1 [HERMES_BIN=/path/to/hermes] node scripts/hermes-live-smoke.mjs
+// Last run against Hermes 0.23.6.
 // Uses the built dist/ and your default Hermes profile (its gateway, its
 // sessions and its model quota). Every session it opens in a temp folder is
 // deleted afterwards. HERMES_ONLY=H1,M2 picks steps; HERMES_MODEL picks the
@@ -310,12 +311,12 @@ await step("M6", async () => {
 });
 
 await step("M7", async () => {
-  // A 1x1 red PNG.
+  // 64x64 pixels of red. A model can't tell the color of a single one.
   const image = join(folder("m7"), "red.png");
   writeFileSync(
     image,
     Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+      "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PQQkAAAgAsetfWiP4FgYrsKZeS0BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEDgsqnc8OJg6Ln3AAAAAElFTkSuQmCC",
       "base64",
     ),
   );
@@ -326,6 +327,7 @@ await step("M7", async () => {
     prompt: "What color is this image? One word.",
     imagePaths: [image],
   });
+  assert(/red/i.test(result.text), `a red image was called ${JSON.stringify(result.text)}`);
   return { text: result.text };
 });
 
@@ -347,22 +349,23 @@ await step("M8", async () => {
 });
 
 await step("M9", async () => {
-  const ended = [];
+  /** What Hermes said with no turn open, which it may do in more than one go. */
+  const said = [];
   const session = await open({
     cwd: folder("m9"),
     replyQuietMs: 5_000,
-    onContinuation: () => ({ onEnd: (outcome) => ended.push(outcome) }),
+    onContinuation: () => ({ onAssistantText: (text) => said.push(text) }),
   });
   await session.runTurn({
     prompt:
-      "Start this shell command in the background with notification on completion, then reply 'started' without waiting: sleep 5 && echo smoke-done",
+      "Start this shell command in the background with notification on completion, then reply 'started' without waiting: sleep 5 && echo smoke-done. When you are told that it finished, use no tools and reply with exactly: it is done",
   });
   const deadline = Date.now() + 90_000;
-  while (ended.length === 0 && Date.now() < deadline) await new Promise((done) => setTimeout(done, 1_000));
+  while (!/it is done/i.test(said.join("")) && Date.now() < deadline)
+    await new Promise((done) => setTimeout(done, 1_000));
   await session.close();
-  assert(ended.length === 1, `continuations: ${ended.length}`);
-  assert(ended[0].result, `the continuation failed: ${ended[0].error?.message}`);
-  return { continuation: ended[0].result.text.slice(0, 120) };
+  assert(/it is done/i.test(said.join("")), `Hermes said ${JSON.stringify(said)} once the command had finished`);
+  return { said };
 });
 
 for (const session of sessions) await session.close();

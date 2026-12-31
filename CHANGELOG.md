@@ -1,6 +1,10 @@
 # Changelog
 
-Newest first. The current package version is 0.12.0.
+Newest first. The current package version is 0.12.1.
+
+## 0.12.1
+
+- A Hermes update check no longer fails when GitHub takes a few seconds to answer. `hermes update --check` gets 30 seconds, up from 5.
 
 ## 0.12.0
 

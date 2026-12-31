@@ -24,6 +24,10 @@ const HERMES_MANAGED_UPDATE: Readonly<Record<string, string>> = {
 /** `hermes update --check`'s exit code for an install its package manager updates. */
 const HERMES_MANAGED_EXIT = 2;
 
+/** `hermes update --check` asks GitHub more than once, which can take 15 seconds to answer.
+ * Hermes itself waits for up to a minute, longer than a host should be kept. */
+const HERMES_CHECK_TIMEOUT_MS = 30_000;
+
 /** What Hermes says of its install and its update. */
 type Finding =
   /** `apply` answers `refused`, and a check gives `reason`. */
@@ -42,7 +46,7 @@ export function createHermesUpdater(cli: UpdateCli, tools: UpdateTools): Provide
   /** Hermes's version, from `hermes acp --version`'s bare number. */
   const probeVersion = () => tools.probeVersion(cli, ["acp", "--version"]);
 
-  const probeUpdateCheck = () => tools.probe(executable, ["update", "--check"], env);
+  const probeUpdateCheck = () => tools.probe(executable, ["update", "--check"], env, HERMES_CHECK_TIMEOUT_MS);
 
   /** Asks Hermes about its install, then about its update, as far as it takes
    * to know whether its updater may run. A check and an apply both go by this. */

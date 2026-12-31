@@ -28,6 +28,24 @@ describe("Hermes updates", () => {
     });
   });
 
+  it("gives Hermes time for a slow answer from GitHub", async () => {
+    const deps = makeDeps({
+      "hermes acp --version": result("0.23.5\n"),
+      "hermes --version": version(),
+      "hermes update --check": result("→ Selected release available: stable v0.23.6 (a6d60eda2aa6)\n"),
+    });
+    const { runCommand } = deps;
+    deps.runCommand = async (executable, args, options) => {
+      // GitHub has been seen to take 15 seconds, and Hermes asks it more than once.
+      if (args.includes("--check") && options.timeoutMs < 20_000) throw new Error("timed out");
+      return runCommand!(executable, args, options);
+    };
+    await expect(createProviderUpdateService({}, deps).check("hermes")).resolves.toMatchObject({
+      state: "update_available",
+      latestVersion: "0.23.6",
+    });
+  });
+
   it("reads the version and the install at the same time", async () => {
     const deps = makeDeps({});
     const asked: string[] = [];

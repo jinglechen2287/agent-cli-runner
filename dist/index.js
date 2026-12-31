@@ -3594,7 +3594,7 @@ import { spawn as nodeSpawn4 } from "node:child_process";
 import { resolve as resolve5 } from "node:path";
 
 // package.json
-var version = "0.12.0";
+var version = "0.12.1";
 
 // src/jsonrpc-peer.ts
 var DEFAULT_REQUEST_TIMEOUT_MS = 1e4;
@@ -14869,10 +14869,11 @@ var HERMES_MANAGED_UPDATE = {
   "home-manager": "your Home Manager configuration"
 };
 var HERMES_MANAGED_EXIT = 2;
+var HERMES_CHECK_TIMEOUT_MS = 3e4;
 function createHermesUpdater(cli, tools) {
   const { executable, env } = cli;
   const probeVersion = () => tools.probeVersion(cli, ["acp", "--version"]);
-  const probeUpdateCheck = () => tools.probe(executable, ["update", "--check"], env);
+  const probeUpdateCheck = () => tools.probe(executable, ["update", "--check"], env, HERMES_CHECK_TIMEOUT_MS);
   async function find() {
     const probe = await tools.probe(executable, ["--version"], env);
     if (probe.exitCode === null) return { reason: "check_failed", refused: unfinished("hermes", probe) };
